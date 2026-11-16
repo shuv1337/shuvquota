@@ -127,3 +127,24 @@ test("shuvcode database credentials load read-only; non-OAuth and malformed rows
 	]);
 	expect(await loadClaudeOAuthFromShuvcode(join(home, "missing.db"))).toEqual([]);
 });
+
+test("OpenCode auth.json is ignored once its database holds credentials, and used otherwise", async () => {
+	const { DatabaseSync } = await import("node:sqlite");
+	const { loadClaudeOAuthFromOpenCodeStores } = await import("../../lib/claude-usage.js");
+	const saved = process.env.XDG_DATA_HOME;
+	process.env.XDG_DATA_HOME = home;
+	try {
+		const dir = join(home, "opencode");
+		const { mkdirSync } = await import("node:fs");
+		mkdirSync(dir);
+		writeFileSync(join(dir, "auth.json"), JSON.stringify({ anthropic: { type: "oauth", access: "stale-at", refresh: "stale-rt", expires: 1 } }));
+		expect((await loadClaudeOAuthFromOpenCodeStores()).map(a => a.accessToken)).toEqual(["stale-at"]);
+		const db = new DatabaseSync(join(dir, "opencode.db"));
+		db.exec("CREATE TABLE credential (id TEXT, integration_id TEXT, label TEXT, value TEXT, time_updated INTEGER)");
+		db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, ?)").run("1", "anthropic", "default", JSON.stringify({ type: "key", key: "sk" }), 1);
+		db.close();
+		expect(await loadClaudeOAuthFromOpenCodeStores()).toEqual([]);
+	} finally {
+		if (saved === undefined) delete process.env.XDG_DATA_HOME; else process.env.XDG_DATA_HOME = saved;
+	}
+});
