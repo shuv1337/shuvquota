@@ -241,6 +241,9 @@ function renderProviderRow(row) {
 				: provider.error ?? "No account configured",
 		}),
 		element("span", { className: "provider-tag", text: window?.label ?? "Local" }),
+		// Stale or partial data stays visible with its notice.
+		...(account?.status === "ok" && account.error
+			? [element("span", { className: "provider-notice", text: `▲ ${account.error}` })] : []),
 	]);
 	const providerCell = cell("Provider", "provider-cell", [
 		element("span", { className: "provider-icon-shell" }, [iconPath ? image(iconPath) : element("span", { text: "C", attributes: { "aria-hidden": "true" } })]),

@@ -627,6 +627,16 @@ h1 {
 	white-space: nowrap;
 }
 
+.provider-notice {
+	display: block;
+	margin-top: 6px;
+	overflow: hidden;
+	color: var(--watch);
+	font-size: 11px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
 .provider-tag {
 	width: fit-content;
 	margin-top: 8px;

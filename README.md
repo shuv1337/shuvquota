@@ -177,6 +177,9 @@ Claude credentials carry no account id, so quota views resolve each usable
 Claude session's real account once through Anthropic's OAuth profile endpoint
 (cached per credential; expired tokens are never sent). Claude Code's expired
 session falls back to its own `oauthAccount` record in `~/.claude.json`.
+When Anthropic rate-limits a Claude account, shuvquota waits 5, 10, 20, then
+30 minutes between attempts and keeps showing the last good reading (up to 24
+hours old, held in memory) marked `▲ Rate limited; showing data from … ago`.
 Shuvcode's Claude login is read from its credential database
 (`~/.local/share/shuvcode/opencode.db`, Node 22.5+ for `node:sqlite`). OpenCode's
 `auth.json` is read only until OpenCode keeps credentials in its own database.
