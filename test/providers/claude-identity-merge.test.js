@@ -107,3 +107,23 @@ test("Claude Code account hint reads oauthAccount and tolerates missing files", 
 	expect(readClaudeCodeAccountHint(path)).toEqual({ key: "acct:org", email: "me@example.test" });
 	expect(readClaudeCodeAccountHint(join(home, "missing.json"))).toBeNull();
 });
+
+test("shuvcode database credentials load read-only; non-OAuth and malformed rows are skipped", async () => {
+	const { DatabaseSync } = await import("node:sqlite");
+	const path = join(home, "opencode.db");
+	const db = new DatabaseSync(path);
+	db.exec("CREATE TABLE credential (id TEXT, integration_id TEXT, label TEXT, value TEXT, time_updated INTEGER)");
+	const insert = db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, ?)");
+	insert.run("1", "anthropic", "Anthropic", JSON.stringify({ type: "oauth", access: "new-at", refresh: "new-rt", expires: LATER }), 2);
+	insert.run("2", "anthropic", "old", JSON.stringify({ type: "oauth", access: "old-at", refresh: "old-rt", expires: 1 }), 1);
+	insert.run("3", "anthropic", "key", JSON.stringify({ type: "api", key: "sk" }), 3);
+	insert.run("4", "anthropic", "bad", "{", 4);
+	insert.run("5", "openai", "OpenAI", JSON.stringify({ type: "oauth", access: "x" }), 5);
+	db.close();
+	const { loadClaudeOAuthFromShuvcode } = await import("../../lib/claude-usage.js");
+	expect(await loadClaudeOAuthFromShuvcode(path)).toEqual([
+		{ label: "shuvcode", accessToken: "new-at", refreshToken: "new-rt", expiresAt: LATER, source: path },
+		{ label: "shuvcode-2", accessToken: "old-at", refreshToken: "old-rt", expiresAt: 1, source: path },
+	]);
+	expect(await loadClaudeOAuthFromShuvcode(join(home, "missing.db"))).toEqual([]);
+});
