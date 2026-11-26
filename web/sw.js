@@ -1,12 +1,17 @@
-const CACHE_VERSION = "v19";
+const CACHE_VERSION = "v23";
 const SHELL_CACHE = `shuvquota-shell-${CACHE_VERSION}`;
 const STATIC_CACHE = `shuvquota-static-${CACHE_VERSION}`;
 
 const SHELL_URLS = [
 	"/index.html",
-	"/app.js?v=16",
-	"/quota-risk.js?v=15",
-	"/styles.css?v=15",
+	"/app.js?v=20",
+	"/quota-risk.js?v=16",
+	"/quota-model.js?v=3",
+	"/providers.js?v=1",
+	"/history-view.js?v=3",
+	"/history-model.js?v=3",
+	"/styles.css?v=19",
+	"/history.css?v=1",
 	"/manifest.webmanifest",
 	"/apple-touch-icon.png",
 	"/fonts/barlow-condensed-500.woff2",
@@ -27,13 +32,15 @@ const SHELL_URLS = [
 	"/icons/providers/claude.svg",
 	"/icons/providers/xai.svg",
 	"/icons/providers/antigravity.svg",
+	"/icons/providers/cursor.svg",
+	"/icons/providers/opencode.svg",
 	"/icons/ui/overview.svg",
 	"/icons/ui/history.svg",
 	"/icons/ui/settings.svg",
 	"/icons/ui/refresh.svg",
-	"/icons/ui/user.svg",
 	"/icons/ui/download.svg",
 	"/icons/ui/chevron-down.svg",
+	"/icons/ui/filter.svg",
 	"/icons/ui/clock.svg",
 	"/icons/ui/offline.svg"
 ];

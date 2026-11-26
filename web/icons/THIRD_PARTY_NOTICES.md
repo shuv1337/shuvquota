@@ -5,7 +5,7 @@ artwork and is not covered by the notices below.
 
 ## Simple Icons
 
-- Assets: `providers/openai.svg`, `providers/anthropic.svg`
+- Assets: `providers/openai.svg`, `providers/anthropic.svg`, `providers/cursor.svg`, `providers/opencode.svg`
 - Package: `simple-icons` 14.15.0
 - Source: <https://github.com/simple-icons/simple-icons>
 - License: CC0-1.0

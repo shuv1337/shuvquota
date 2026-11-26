@@ -13,7 +13,7 @@ export function clampPercent(value) {
 /**
  * Classify the tightest quota window for compact and expanded runway displays.
  * @param {{status?: string}|null|undefined} account
- * @param {{remainingPercent?: unknown}|null|undefined} window
+ * @param {{percentRemaining?: unknown}|null|undefined} window
  * @returns {{id: string, label: string, copy: string}}
  */
 export function riskFor(account, window) {
@@ -32,7 +32,7 @@ export function riskFor(account, window) {
 		return { id: "exhausted", label: "Exhausted", copy: "No quota remaining" };
 	}
 	if (remaining <= 15) return { id: "tight", label: "Tight", copy: "Likely to exhaust" };
-	if (remaining <= 35) return { id: "tight", label: "High", copy: "Use with care" };
+	if (remaining <= 35) return { id: "tight", label: "Low", copy: "Use with care" };
 	if (remaining <= 55) return { id: "watch", label: "Watch", copy: "Moderate runway" };
 	return { id: "safe", label: "Comfortable", copy: "Healthy runway" };
 }
