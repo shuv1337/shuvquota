@@ -255,6 +255,50 @@ quota loader as the CLI, with a public-data projection, a short cache, and
 single-flight requests. The host allowlist, security headers, and static-file
 path restrictions remain enabled. `/api/health` and `/api/quota` use schema v2.
 
+Account emails are masked (`j***@example.com`) by default. If the dashboard is
+only reachable by you, set `SHUVQUOTA_DASHBOARD_FULL_EMAILS=1` to send full
+addresses instead; nothing else in the projection changes. Cursor seats get
+their email from the account behind each API key, looked up once per server run.
+
+### Quota history
+
+The server keeps a small on-disk history so the dashboard can draw trends that
+survive a reload. `GET /api/history` (HEAD works too) returns:
+
+```json
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-03-10T12:00:00.000Z",
+  "retentionMs": 691200000,
+  "sampleIntervalMs": 900000,
+  "samples": [
+    { "at": "2026-03-10T11:45:00.000Z", "accounts": { "codex/main": { "5h": 80, "weekly": 61.5 } } }
+  ]
+}
+```
+
+`samples` are oldest first. Account keys are `<provider id>/<account label>`;
+values are `percentRemaining` per window id, rounded to one decimal. Only
+those fields are stored: no email, plan, error text, extras, or paths. Accounts
+that are not `ok`, or that are showing stale data with an `error`, are skipped.
+
+- **Sampling only happens while the dashboard is being viewed.** A sample is a
+  side effect of a successful `/api/quota` response; there is no background timer,
+  because provider usage endpoints rate-limit. History therefore has gaps while
+  the dashboard is closed.
+- **At most one sample every 15 minutes**, judged by the snapshot's `generatedAt`.
+- **Samples are kept for 8 days.** Expired samples are dropped on load and as new
+  ones arrive; the file is rewritten atomically once 96 expired or malformed lines
+  have accumulated, so it stays bounded.
+- **Storage** is JSON Lines at `$XDG_STATE_HOME/shuvquota/history.jsonl`, falling
+  back to `~/.local/state/shuvquota/history.jsonl` (directory `0700`, file `0600`).
+  Set `SHUVQUOTA_HISTORY_FILE` to use another path.
+- History is best-effort. An unreadable, unwritable, or corrupt history file never
+  affects quota responses, and malformed lines are skipped. Delete the file to reset.
+
+Without a history store (any server created without the `history` option) nothing
+is recorded and `/api/history` returns `samples: []`.
+
 ## Migrating from v1
 
 v2 removes Factory and Synthetic, the standalone proxx namespace,

@@ -5,8 +5,10 @@
  */
 
 import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { loadEnvFile } from "./lib/env.js";
+import { createHistoryStore, resolveHistoryFile } from "./lib/history-store.js";
 import {
 	DEFAULT_SHUVQUOTA_HOST,
 	DEFAULT_SHUVQUOTA_PORT,
@@ -40,7 +42,9 @@ export async function main(env = process.env) {
 	const host = env.SHUVQUOTA_HOST?.trim() || DEFAULT_SHUVQUOTA_HOST;
 	const port = parseShuvquotaPort(env.SHUVQUOTA_PORT);
 	const allowedHosts = buildAllowedHosts(env.SHUVQUOTA_ALLOWED_HOSTS, host);
-	const server = createShuvquotaServer({ host, allowedHosts });
+	const history = createHistoryStore({ file: resolveHistoryFile(env, homedir()) });
+	const showEmail = env.SHUVQUOTA_DASHBOARD_FULL_EMAILS === "1";
+	const server = createShuvquotaServer({ host, allowedHosts, history, showEmail });
 
 	await new Promise((resolvePromise, rejectPromise) => {
 		const onError = error => {

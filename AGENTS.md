@@ -48,6 +48,7 @@ validation evidence is in `docs/v2-validation.md`; model outcomes are in
 | Watch state / terminal lifecycle and key parsing | `lib/tui/{app,terminal}.js` |
 | Watch account panel state (pure) | `lib/tui/manage.js` |
 | HTTP boundary / static serving | `lib/shuvquota-server.js` |
+| Dashboard quota history (best-effort JSONL samples, `/api/history`) | `lib/history-store.js` |
 | Dashboard | `web/` |
 
 The entry point has no barrel re-exports. Tests import the relevant `lib/` module
@@ -73,7 +74,9 @@ Low quota is successful data, not another status. Windows use
 Public projection is constructive: copy permitted fields, sanitize every display
 string, and always mask email. `toPublicSnapshot()` never accepts an email reveal
 option. Local JSON/terminal use `toDisplaySnapshot({…}, { showEmail })`; reveal
-only email, not paths, tokens, account IDs, or arbitrary raw fields. Source paths
+only email, not paths, tokens, account IDs, or arbitrary raw fields. The dashboard
+server masks too, unless the operator opts in with `SHUVQUOTA_DASHBOARD_FULL_EMAILS=1`,
+which switches its loader to `toDisplaySnapshot({…}, { showEmail: true })`. Source paths
 are exposed only by explicit `sources` output. Preserve this boundary for injected
 server loaders and error responses as well as the default loader.
 
