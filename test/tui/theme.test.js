@@ -43,7 +43,10 @@ describe("watch themes", () => {
 			const h = hue(s2[key]);
 			expect(h === null || (h >= 195 && h <= 225)).toBe(true);
 		}
-		for (const color of s2.wordmark) expect(hue(color)).toBeGreaterThanOrEqual(195);
+		for (const color of s2.wordmark) {
+			expect(hue(color)).toBeGreaterThanOrEqual(195);
+			expect(hue(color)).toBeLessThanOrEqual(225);
+		}
 	});
 
 	test("resolveTheme keeps Night Owl selectable and falls back to the default", () => {
@@ -51,7 +54,7 @@ describe("watch themes", () => {
 		expect(resolveTheme(" NightOwl ")).toBe(THEMES.nightowl);
 		expect(resolveTheme("S2-DARK")).toBe(THEMES["s2-dark"]);
 		expect(resolveTheme(undefined)).toBe(THEMES["s2-dark"]);
-		expect(resolveTheme("toString")).toBe(THEMES["s2-dark"]);
+		for (const invalid of ["toString", "constructor", "__proto__"]) expect(resolveTheme(invalid)).toBe(THEMES["s2-dark"]);
 		expect(THEMES.nightowl.bg).toBe("#011627");
 	});
 

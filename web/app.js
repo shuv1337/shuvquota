@@ -852,7 +852,7 @@ async function registerServiceWorker() {
 
 /** Apply S2Code Dark, or the classic palette when chosen with `?theme=classic` (remembered). */
 function applyTheme() {
-	let theme = new URLSearchParams(window.location.search).get("theme");
+	let theme = new URLSearchParams(window.location.search).get("theme")?.trim().toLowerCase();
 	try {
 		if (Object.hasOwn(THEME_COLORS, theme ?? "")) window.localStorage.setItem(THEME_KEY, theme);
 		else theme = window.localStorage.getItem(THEME_KEY);
