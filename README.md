@@ -38,8 +38,10 @@ sidebar with each account's lowest remaining quota, a detail pane for the
 selected account (limits with reset countdowns, then details), and a status
 bar. Press `u` for **Up next**, the soonest upcoming resets across all accounts, and `m`
 to manage accounts without leaving the app.
-Terminals under 72 columns drop the sidebar. Watch mode uses 24-bit colour;
-`--no-color` or `NO_COLOR` renders the same layout without colour.
+Terminals under 72 columns drop the sidebar. Watch mode uses 24-bit colour in the
+S2Code Dark theme; set `SHUVQUOTA_THEME=nightowl` (for example in `~/.shuvquota.env`)
+for the previous Night Owl palette. `--no-color` or `NO_COLOR` renders the same
+layout without colour.
 
 Claude accounts with banked **Limit resets** show the total and groups (New-model,
 weekly, Other, etc.) with their expiry dates in the detail pane and `--compact`.
@@ -259,6 +261,9 @@ Account emails are masked (`j***@example.com`) by default. If the dashboard is
 only reachable by you, set `SHUVQUOTA_DASHBOARD_FULL_EMAILS=1` to send full
 addresses instead; nothing else in the projection changes. Cursor seats get
 their email from the account behind each API key, looked up once per server run.
+
+The dashboard uses the S2Code Dark palette. Open it once with `?theme=classic` for
+the previous palette (remembered in that browser); `?theme=s2-dark` switches back.
 
 ### Quota history
 
