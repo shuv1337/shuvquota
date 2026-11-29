@@ -73,7 +73,7 @@
 	--border: #242f40;
 	--border-soft: #1a2230;
 	--border-strong: #3a4a63;
-	--control-border: #475569;
+	--control-border: #64748b;
 	--text: #e6ebf2;
 	--text-secondary: #94a3b8;
 	--text-muted: #7c8aa0;
@@ -82,6 +82,7 @@
 	--safe: #34d399;
 	--watch: #f59e0b;
 	--tight: #ef4444;
+	--tight-text: #f87171;
 	--unknown: #7c8aa0;
 	--track: #1f2835;
 	--tick: #94a3b8;
@@ -111,6 +112,7 @@
 	--safe: #86c65c;
 	--watch: #f0a32c;
 	--tight: #ff4d45;
+	--tight-text: var(--tight);
 	--unknown: #879198;
 	--track: #252b2f;
 	--tick: #aeb6bc;
@@ -386,19 +388,23 @@ img {
 
 [data-risk="safe"] {
 	--tone: var(--safe);
+	--fill: var(--safe);
 }
 
 [data-risk="watch"] {
 	--tone: var(--watch);
+	--fill: var(--watch);
 }
 
 [data-risk="tight"],
 [data-risk="exhausted"] {
-	--tone: var(--tight);
+	--tone: var(--tight-text);
+	--fill: var(--tight);
 }
 
 [data-risk="unknown"] {
 	--tone: var(--unknown);
+	--fill: var(--unknown);
 }
 
 h1 {
@@ -1090,12 +1096,12 @@ details[open] > summary > .row-chevron {
 
 .bar::-webkit-progress-value {
 	border-radius: 3px;
-	background: var(--tone);
+	background: var(--fill);
 }
 
 .bar::-moz-progress-bar {
 	border-radius: 3px;
-	background: var(--tone);
+	background: var(--fill);
 }
 
 .quota-details {
@@ -1142,7 +1148,7 @@ details[open] > summary > .row-chevron {
 }
 
 .window-pace.is-short {
-	color: var(--tight);
+	color: var(--tight-text);
 	font-weight: 500;
 }
 

@@ -176,7 +176,7 @@
 
 .hist-entry[data-risk="tight"] .hist-value,
 .hist-entry[data-risk="exhausted"] .hist-value {
-	color: var(--tight);
+	color: var(--tight-text);
 }
 
 .hist-entry[data-risk="unknown"] .hist-value {
