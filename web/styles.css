@@ -64,6 +64,36 @@
 
 :root {
 	color-scheme: dark;
+	/* S2Code Dark (default): obsidian-slate surfaces, steel-blue accent. */
+	--bg: #0c1119;
+	--bg-deep: #121923;
+	--surface: #161d28;
+	--surface-raised: #1b232f;
+	--surface-hover: #1f2835;
+	--border: #242f40;
+	--border-soft: #1a2230;
+	--border-strong: #3a4a63;
+	--control-border: #475569;
+	--text: #e6ebf2;
+	--text-secondary: #94a3b8;
+	--text-muted: #7c8aa0;
+	--brand: #60a5fa;
+	--brand-soft: #93c5fd;
+	--safe: #34d399;
+	--watch: #f59e0b;
+	--tight: #ef4444;
+	--unknown: #7c8aa0;
+	--track: #1f2835;
+	--tick: #94a3b8;
+	--notice-bg: #1b232f;
+	--scrim: rgb(5 8 12 / 0.66);
+	--rail-width: 180px;
+	--content-pad: clamp(18px, 1.5vw, 22px);
+	font-family: "Inter", system-ui, sans-serif;
+	font-synthesis: none;
+}
+
+:root[data-theme="classic"] {
 	--bg: #090d10;
 	--bg-deep: #070a0c;
 	--surface: #0e1317;
@@ -71,6 +101,8 @@
 	--surface-hover: #161d22;
 	--border: #273038;
 	--border-soft: #1d252b;
+	--border-strong: #46515a;
+	--control-border: #5b6670;
 	--text: #f2f0e9;
 	--text-secondary: #b2b7ba;
 	--text-muted: #7f888e;
@@ -81,10 +113,9 @@
 	--tight: #ff4d45;
 	--unknown: #879198;
 	--track: #252b2f;
-	--rail-width: 180px;
-	--content-pad: clamp(18px, 1.5vw, 22px);
-	font-family: "Inter", system-ui, sans-serif;
-	font-synthesis: none;
+	--tick: #aeb6bc;
+	--notice-bg: #15191a;
+	--scrim: rgb(3 5 7 / 0.6);
 }
 
 * {
@@ -443,7 +474,7 @@ h1 {
 }
 
 .icon-button:hover {
-	border-color: #46515a;
+	border-color: var(--border-strong);
 	background: var(--surface-hover);
 }
 
@@ -471,7 +502,7 @@ h1 {
 	margin: 0 0 12px;
 	padding: 10px 12px;
 	border-left: 3px solid var(--watch);
-	background: #15191a;
+	background: var(--notice-bg);
 	color: var(--text-secondary);
 	font-size: 13px;
 }
@@ -565,7 +596,7 @@ h1 {
 }
 
 .provider-dialog::backdrop {
-	background: rgb(3 5 7 / 0.6);
+	background: var(--scrim);
 }
 
 .provider-sheet {
@@ -655,7 +686,7 @@ h1 {
 	height: 20px;
 	margin: 0;
 	place-items: center;
-	border: 1.5px solid #5b6670;
+	border: 1.5px solid var(--control-border);
 	border-radius: 4px;
 	background: transparent;
 	appearance: none;
@@ -794,7 +825,7 @@ h1 {
 }
 
 .option-only:hover {
-	border-color: #46515a;
+	border-color: var(--border-strong);
 	color: var(--text);
 }
 
@@ -1005,7 +1036,7 @@ h1 {
 }
 
 .meter-tick {
-	fill: #aeb6bc;
+	fill: var(--tick);
 }
 
 .row-reset {
@@ -1169,7 +1200,7 @@ details[open] > summary > .row-chevron {
 
 .detail-hide:hover,
 .toast-action:hover {
-	border-color: #46515a;
+	border-color: var(--border-strong);
 	color: var(--text);
 }
 

@@ -15,6 +15,8 @@ const REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 const RENDER_INTERVAL_MS = 60 * 1000;
 const REQUEST_TIMEOUT_MS = 75 * 1000;
 const HOUR_MS = 3600000;
+const THEME_KEY = "shuvquota.theme";
+const THEME_COLORS = { "s2-dark": "#0c1119", classic: "#0b0e11" };
 
 const state = {
 	activeView: "overview",
@@ -848,7 +850,21 @@ async function registerServiceWorker() {
 	}
 }
 
+/** Apply S2Code Dark, or the classic palette when chosen with `?theme=classic` (remembered). */
+function applyTheme() {
+	let theme = new URLSearchParams(window.location.search).get("theme");
+	try {
+		if (Object.hasOwn(THEME_COLORS, theme ?? "")) window.localStorage.setItem(THEME_KEY, theme);
+		else theme = window.localStorage.getItem(THEME_KEY);
+	} catch { /* Storage unavailable: use the URL choice for this load only. */ }
+	if (!Object.hasOwn(THEME_COLORS, theme ?? "")) theme = "s2-dark";
+	if (theme === "s2-dark") delete document.documentElement.dataset.theme;
+	else document.documentElement.dataset.theme = theme;
+	document.querySelector('meta[name="theme-color"]')?.setAttribute("content", THEME_COLORS[theme]);
+}
+
 function initialize() {
+	applyTheme();
 	const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 	elements.timezoneCopy.textContent = timezone
 		? `All times use ${timezone}`
