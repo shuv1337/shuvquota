@@ -352,6 +352,15 @@ windows use Cursor's reported percentages, with the reported billing-cycle reset
 These endpoints were verified with the installed Cursor CLI's protocol; they are
 not a guaranteed public quota API.
 
+Set `SHUVQUOTA_CLAUDE_SOURCE=shuvcode` in `~/.shuvquota.env` to monitor only
+Shuvcode's Claude logins plus accounts enrolled with `cq claude add`. New scans
+reread its credential database; Shuvcode handles refresh of its own logins.
+Shuvcode refreshes only the login it is using, so enroll any other account with
+`cq claude add <label>`: shuvquota refreshes that login itself, and an expired
+Shuvcode copy with the same account email is hidden. `cq claude sources` still
+lists all physical sources. Remove the setting to restore automatic discovery;
+restart the dashboard service after changing it.
+
 `SHUVQUOTA_DISABLED_PROVIDERS=grok` hides a provider from default CLI/dashboard
 scans without deleting its credentials. Explicit commands such as `cq grok`
 remain available. Multiple provider IDs may be separated by commas.

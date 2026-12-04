@@ -80,6 +80,50 @@ test("provider scan shows one card per real account; sources stay physical", asy
 	expect((await provider.discoverSources()).map(s => s.label)).toEqual(["work", "shuv", "claude-code", "opencode"]);
 });
 
+test("Shuvcode-only discovery follows harness logins and never falls back to another store", async () => {
+	let rows = [{ label: "shuvcode", accessToken: "work-at", expiresAt: LATER, source: "fixture.db" }];
+	const provider = createClaudeProvider({
+		home, env: { SHUVQUOTA_CLAUDE_SOURCE: "shuvcode" }, identityCache: new Map(),
+		fetchClaudeProfile: lookupFrom({ "work-at": WORK }).lookup,
+		external: () => { throw new Error("must not discover other stores"); },
+		loadShuvcode: () => rows,
+	});
+	expect(await provider.discoverAccounts({ now: NOW })).toMatchObject([
+		{ label: "shuvcode", managed: false, readOnly: true, email: WORK.email },
+	]);
+	rows = [];
+	expect(await provider.discoverAccounts({ now: NOW })).toEqual([]);
+});
+
+test("Shuvcode-only discovery adds owned logins and hides an expired Shuvcode copy of one", async () => {
+	const fresh = Date.now() + 24 * 60 * 60 * 1000;
+	writeFileSync(join(home, MANAGED_STORE_FILENAMES.claude), JSON.stringify({ accounts: [
+		{ label: "work", enrollment: "independent", oauthToken: "work-at", oauthRefreshToken: "work-rt", oauthExpiresAt: fresh },
+	] }));
+	const rows = [
+		{ label: "shuvcode", accessToken: "shuv-at", expiresAt: LATER, source: "fixture.db", email: PERSONAL.email },
+		{ label: "shuvcode-2", accessToken: "old-at", expiresAt: NOW - 1, source: "fixture.db", email: "WORK@example.test" },
+	];
+	const { lookup, calls } = lookupFrom({ "work-at": WORK, "shuv-at": PERSONAL });
+	const provider = createClaudeProvider({
+		home, env: { SHUVQUOTA_CLAUDE_SOURCE: "shuvcode" }, identityCache: new Map(), fetchClaudeProfile: lookup,
+		external: () => { throw new Error("must not discover other stores"); },
+		loadShuvcode: () => rows,
+	});
+	expect((await provider.discoverAccounts({ now: NOW })).map(a => [a.label, a.managed, a.email]))
+		.toEqual([["work", true, WORK.email], ["shuvcode", false, PERSONAL.email]]);
+	expect(calls).not.toContain("old-at");
+});
+
+test("an expired external session stays when no other card has its email", async () => {
+	const merged = await mergeClaudeAccountsByIdentity([
+		row("work", { kind: "managed", managed: true }),
+		row("other", { expires: NOW - 1, email: "other@example.test" }),
+		row("live", { email: WORK.email }),
+	], { lookup: lookupFrom({ "work-at": WORK }).lookup, cache: new Map(), now: NOW });
+	expect(merged.map(a => a.label)).toEqual(["work", "other", "live"]);
+});
+
 test("injected credential fixtures never reach the network without an injected lookup", async () => {
 	let fetched = false;
 	const provider = createClaudeProvider({ home, env: {}, identityCache: new Map(), fetchFn: async () => { fetched = true; },
@@ -114,7 +158,7 @@ test("shuvcode database credentials load read-only; non-OAuth and malformed rows
 	const db = new DatabaseSync(path);
 	db.exec("CREATE TABLE credential (id TEXT, integration_id TEXT, label TEXT, value TEXT, time_updated INTEGER)");
 	const insert = db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, ?)");
-	insert.run("1", "anthropic", "Anthropic", JSON.stringify({ type: "oauth", access: "new-at", refresh: "new-rt", expires: LATER }), 2);
+	insert.run("1", "anthropic", "me@example.test", JSON.stringify({ type: "oauth", access: "new-at", refresh: "new-rt", expires: LATER }), 2);
 	insert.run("2", "anthropic", "old", JSON.stringify({ type: "oauth", access: "old-at", refresh: "old-rt", expires: 1 }), 1);
 	insert.run("3", "anthropic", "key", JSON.stringify({ type: "api", key: "sk" }), 3);
 	insert.run("4", "anthropic", "bad", "{", 4);
@@ -122,7 +166,7 @@ test("shuvcode database credentials load read-only; non-OAuth and malformed rows
 	db.close();
 	const { loadClaudeOAuthFromShuvcode } = await import("../../lib/claude-usage.js");
 	expect(await loadClaudeOAuthFromShuvcode(path)).toEqual([
-		{ label: "shuvcode", accessToken: "new-at", refreshToken: "new-rt", expiresAt: LATER, source: path },
+		{ label: "shuvcode", accessToken: "new-at", refreshToken: "new-rt", expiresAt: LATER, source: path, email: "me@example.test" },
 		{ label: "shuvcode-2", accessToken: "old-at", refreshToken: "old-rt", expiresAt: 1, source: path },
 	]);
 	expect(await loadClaudeOAuthFromShuvcode(join(home, "missing.db"))).toEqual([]);
