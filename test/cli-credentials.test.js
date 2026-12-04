@@ -346,7 +346,7 @@ describe("cq accounts", () => {
 
 		const text = await run(["codex", "accounts"], { providers: [provider] });
 		expect(text.text.split("\n").filter(Boolean)).toEqual([
-			"codex\twork\ta***@example.test", "codex\t[redacted]\tb***@example.test",
+			"codex\twork\ta***@example.test", "codex\tb***@example.test\tb***@example.test",
 		]);
 	});
 

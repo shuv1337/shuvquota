@@ -76,3 +76,36 @@ test("renderers show the notice and keep exact card heights", () => {
 	expect(table.some(line => line.includes("▲ Rate limited"))).toBe(true);
 	expect(renderCompact(staleSnapshot(), opts).map(stripAnsi)).toContain("  ▲ Rate limited; showing data from 12m ago; retrying in 10m");
 });
+
+test("the last good reading survives across runs through the on-disk cache", async () => {
+	const { mkdtempSync, rmSync, statSync, readFileSync, writeFileSync } = await import("node:fs");
+	const { tmpdir } = await import("node:os");
+	const { join } = await import("node:path");
+	const { createUsageCache, resolveUsageCacheFile } = await import("../lib/claude-usage-cache.js");
+	const home = mkdtempSync(join(tmpdir(), "shuvquota-usage-cache-"));
+	try {
+		const file = resolveUsageCacheFile({}, home);
+		expect(file).toBe(join(home, ".local", "state", "shuvquota", "claude-usage.json"));
+		writeFileSync(join(home, "garbage.json"), "{nope");
+		expect(createUsageCache({ file: join(home, "garbage.json") }).get("sha256:k")).toBeUndefined();
+
+		const data = { five_hour: { utilization: 40 } };
+		const first = createUsageCache({ home, env: {} });
+		withLastGoodUsage({ success: true, data }, "sha256:k", first, 0);
+		expect(statSync(file).mode & 0o777).toBe(0o600);
+		expect(readFileSync(file, "utf-8")).not.toContain("access");
+
+		// A fresh process (new cache instance) falls back to the stored reading on a 429.
+		const second = createUsageCache({ home, env: {} });
+		expect(withLastGoodUsage({ success: false, status: 429, retryAt: 10 * MINUTE }, "sha256:k", second, 5 * MINUTE))
+			.toEqual({ usage: data, notice: "Rate limited; showing data from 5m ago; retrying in 5m" });
+
+		// Concurrent writers merge rather than clobber each other's accounts.
+		withLastGoodUsage({ success: true, data }, "sha256:other", second, MINUTE);
+		withLastGoodUsage({ success: true, data }, "sha256:third", createUsageCache({ home, env: {} }), MINUTE);
+		const merged = createUsageCache({ home, env: {} });
+		for (const key of ["sha256:k", "sha256:other", "sha256:third"]) expect(merged.get(key)).toBeDefined();
+	} finally {
+		rmSync(home, { recursive: true, force: true });
+	}
+});

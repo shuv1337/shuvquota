@@ -33,7 +33,7 @@ import {
 	renderStatic,
 	renderCompact,
 } from "../../lib/tui/render.js";
-import { normalizeCodexAccount, toPublicSnapshot } from "../../lib/snapshot.js";
+import { normalizeCodexAccount, redactIdentityText, toPublicSnapshot } from "../../lib/snapshot.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURES = join(HERE, "fixtures");
@@ -216,6 +216,29 @@ describe("headerLine", () => {
 		expect(headerLine(personal, { showEmail: false })).toBe("Codex · personal · Free · p***@example.org");
 		expect(headerLine(claude, { showEmail: false })).toBe("Claude · main 👩‍💻 · Max 20x · s***@example.com");
 		expect(headerLine(grok, { showEmail: false })).toBe("SuperGrok");
+	});
+
+	test("drops a label that only repeats the email", () => {
+		const card = { providerName: "Claude", account: { label: "s***@shuv.dev", plan: null, email: "shuv@shuv.dev" } };
+		expect(headerLine(card, { showEmail: false })).toBe("Claude · s***@shuv.dev");
+		expect(headerLine(card, { showEmail: true })).toBe("Claude · shuv@shuv.dev");
+		const masked = { providerName: "Claude", account: { label: "s***@shuv.dev", plan: "Max", email: "s***@shuv.dev" } };
+		expect(headerLine(masked, { showEmail: false })).toBe("Claude · Max · s***@shuv.dev");
+	});
+
+	test("email-labelled accounts render distinct compact headers and one-shot cards", () => {
+		const snapshot = { schemaVersion: 2, providers: [{ id: "claude", name: "Claude", status: "ok",
+			accounts: ["kyle@latitudes.io", "shuv@shuv.dev"].map(email => ({
+				label: redactIdentityText(email), email, plan: null, status: "ok",
+				windows: [{ id: "five_hour", label: "Session", percentRemaining: 50, resetsAt: null }],
+			})) }] };
+		const headers = renderCompact(snapshot, { now: NOW }).filter(line => line.startsWith("Claude"));
+		expect(headers).toEqual(["Claude · k***@latitudes.io", "Claude · s***@shuv.dev"]);
+		const shown = renderCompact(snapshot, { now: NOW, showEmail: true }).filter(line => line.startsWith("Claude"));
+		expect(shown).toEqual(["Claude · kyle@latitudes.io", "Claude · shuv@shuv.dev"]);
+		const card = renderStatic(snapshot, { cols: 80, rows: 40, now: NOW }).join("\n");
+		expect(card).toContain("k***@latitudes.io");
+		expect(card.split("k***@latitudes.io").length).toBe(2);
 	});
 });
 

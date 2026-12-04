@@ -327,114 +327,80 @@ describe("openBrowser", () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe("startCallbackServer", () => {
-	test("starts and listens on port 1455", async () => {
+	// Fixtures never touch the real sign-in port 1455: each server binds an
+	// ephemeral port, and a bind failure rejects instead of hanging.
+	function startServer(expectedState) {
+		let ready;
+		const listening = new Promise((resolve, reject) => { ready = { resolve, reject }; });
+		const result = startCallbackServer(expectedState, { port: 0, onListening: ready.resolve });
+		result.catch(ready.reject);
+		return { result, listening: listening.then(port => `http://127.0.0.1:${port}`) };
+	}
+
+	test("listens on an injected ephemeral port", async () => {
 		const expectedState = generateState();
-		
-		// Start the server
-		const serverPromise = startCallbackServer(expectedState);
-		
-		// Give the server time to start listening
-		await new Promise(resolve => setTimeout(resolve, 100));
-		
-		// Verify the port is now in use (server is listening)
-		const portAvailable = await checkPortAvailable(1455);
-		expect(portAvailable).toBe(false);
-		
-		// Simulate a successful callback to clean up
-		const response = await fetch(`http://127.0.0.1:1455/auth/callback?code=test_code&state=${expectedState}`);
+		const server = startServer(expectedState);
+		const base = await server.listening;
+		const port = Number(new URL(base).port);
+		expect(port).not.toBe(1455);
+		expect(await checkPortAvailable(port)).toBe(false);
+
+		const response = await fetch(`${base}/auth/callback?code=test_code&state=${expectedState}`);
 		expect(response.ok).toBe(true);
-		
-		// Get the result
-		const result = await serverPromise;
+		const result = await server.result;
 		expect(result.code).toBe("test_code");
 		expect(result.state).toBe(expectedState);
+	});
+
+	test("rejects cleanly when the port is already bound", async () => {
+		const first = startServer(generateState());
+		const port = Number(new URL(await first.listening).port);
+		await expect(startCallbackServer(generateState(), { port })).rejects.toThrow(`Port ${port} is in use`);
+		first.result.catch(() => {});
+		await fetch(`http://127.0.0.1:${port}/auth/callback?error=cleanup`);
 	});
 
 	test("returns code and state from callback URL", async () => {
 		const expectedState = generateState();
 		const testCode = "authorization_code_123";
-		
-		// Start the server
-		const serverPromise = startCallbackServer(expectedState);
-		
-		// Give the server time to start
-		await new Promise(resolve => setTimeout(resolve, 100));
-		
-		// Simulate callback with code and state
-		const response = await fetch(`http://127.0.0.1:1455/auth/callback?code=${testCode}&state=${expectedState}`);
+		const server = startServer(expectedState);
+		const base = await server.listening;
+
+		const response = await fetch(`${base}/auth/callback?code=${testCode}&state=${expectedState}`);
 		expect(response.ok).toBe(true);
-		
-		// Verify the result
-		const result = await serverPromise;
+		const result = await server.result;
 		expect(result.code).toBe(testCode);
 		expect(result.state).toBe(expectedState);
 	});
 
 	test("rejects on state mismatch (CSRF protection)", async () => {
 		const expectedState = generateState();
-		const wrongState = generateState(); // Different state
-		
-		// Start the server and immediately attach error handler to prevent uncaught rejection
-		let error = null;
-		const serverPromise = startCallbackServer(expectedState).catch(e => {
-			error = e;
-		});
-		
-		// Give the server time to start
-		await new Promise(resolve => setTimeout(resolve, 100));
-		
-		// Simulate callback with wrong state
-		const response = await fetch(`http://127.0.0.1:1455/auth/callback?code=test_code&state=${wrongState}`);
+		const server = startServer(expectedState);
+		const base = await server.listening;
+
+		const response = await fetch(`${base}/auth/callback?code=test_code&state=${generateState()}`);
 		expect(response.status).toBe(400);
-		
-		// Wait for the promise to complete
-		await serverPromise;
-		
-		// Verify the error was caught
-		expect(error).not.toBeNull();
-		expect(error.message).toContain("State mismatch");
+		await expect(server.result).rejects.toThrow("State mismatch");
 	});
 
 	test("rejects on OAuth error in callback", async () => {
-		const expectedState = generateState();
-		
-		// Start the server and immediately attach error handler to prevent uncaught rejection
-		let error = null;
-		const serverPromise = startCallbackServer(expectedState).catch(e => {
-			error = e;
-		});
-		
-		// Give the server time to start
-		await new Promise(resolve => setTimeout(resolve, 100));
-		
-		// Simulate error callback (user denied access)
-		const response = await fetch(`http://127.0.0.1:1455/auth/callback?error=access_denied&error_description=User%20denied%20access`);
+		const server = startServer(generateState());
+		const base = await server.listening;
+
+		const response = await fetch(`${base}/auth/callback?error=access_denied&error_description=User%20denied%20access`);
 		expect(response.ok).toBe(true); // Error page is still a 200 response
-		
-		// Wait for the promise to complete
-		await serverPromise;
-		
-		// Verify the error was caught
-		expect(error).not.toBeNull();
-		expect(error.message).toContain("OAuth error");
+		await expect(server.result).rejects.toThrow("OAuth error");
 	});
 
 	test("returns 404 for non-callback paths", async () => {
 		const expectedState = generateState();
-		
-		// Start the server
-		const serverPromise = startCallbackServer(expectedState);
-		
-		// Give the server time to start
-		await new Promise(resolve => setTimeout(resolve, 100));
-		
-		// Try a non-callback path
-		const response = await fetch("http://127.0.0.1:1455/other/path");
+		const server = startServer(expectedState);
+		const base = await server.listening;
+
+		const response = await fetch(`${base}/other/path`);
 		expect(response.status).toBe(404);
-		
-		// Clean up by sending valid callback
-		await fetch(`http://127.0.0.1:1455/auth/callback?code=cleanup&state=${expectedState}`);
-		await serverPromise;
+		await fetch(`${base}/auth/callback?code=cleanup&state=${expectedState}`);
+		await server.result;
 	});
 });
 

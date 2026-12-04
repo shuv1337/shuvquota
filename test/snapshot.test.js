@@ -22,6 +22,7 @@ import {
 	normalizeGenericAccount,
 	normalizeGrokAccount,
 	normalizeWindowValues,
+	redactIdentityText,
 	redactPublicText,
 	safePublicError,
 	sanitizeErrorText,
@@ -104,6 +105,37 @@ describe("redactPublicText", () => {
 
 	test("treats one long unbroken run as an opaque token", () => {
 		expect(redactPublicText("A".repeat(200), 40)).toBe("[redacted]");
+	});
+});
+
+describe("redactIdentityText", () => {
+	test("masks an email-shaped label instead of erasing it", () => {
+		expect(redactIdentityText("Shuv@Shuv.dev")).toBe("S***@shuv.dev");
+		expect(redactIdentityText("work (ada.lovelace@example.com)")).toBe("work (a***@example.com)");
+	});
+
+	test("is idempotent on an already-masked label", () => {
+		expect(redactIdentityText("s***@shuv.dev")).toBe("s***@shuv.dev");
+	});
+
+	test("still redacts paths, tokens, and URLs around the email", () => {
+		expect(redactIdentityText("a@b.io /home/shuv/.claude/x.json")).toBe("a***@b.io [redacted]");
+		expect(redactIdentityText("see https://x.test/y")).toBe("see [redacted]");
+		expect(redactIdentityText("plain label")).toBe("plain label");
+	});
+
+	test("distinct email labels stay distinct through every projection", () => {
+		const accounts = ["kyle@latitudes.io", "shuv@shuv.dev"].map((label, index) =>
+			normalizeClaudeAccount({ label, email: label }, { usage: { five_hour: { utilization: 10 } } },
+				new Date("2026-01-01T00:00:00Z"), { index }));
+		const snapshot = { schemaVersion: 2, generatedAt: "2026-01-01T00:00:00.000Z",
+			providers: [{ id: "claude", name: "Claude", status: "ok", accounts }] };
+		const expected = ["k***@latitudes.io", "s***@shuv.dev"];
+		expect(accounts.map(a => a.label)).toEqual(expected);
+		expect(toPublicSnapshot(snapshot).providers[0].accounts.map(a => a.label)).toEqual(expected);
+		expect(toDisplaySnapshot(snapshot, { showEmail: true }).providers[0].accounts.map(a => a.label)).toEqual(expected);
+		expect(createLoadingAccountSnapshot({ label: "kyle@latitudes.io" }).label).toBe("k***@latitudes.io");
+		expect(createErrorAccountSnapshot({ label: "kyle@latitudes.io" }, "boom").label).toBe("k***@latitudes.io");
 	});
 });
 
@@ -687,7 +719,7 @@ describe("toPublicSnapshot", () => {
 
 	test("redacts every free-text field, not just the email", () => {
 		const account = toPublicSnapshot(hostileSnapshot()).providers[0].accounts[0];
-		expect(account.label).toBe("[redacted] on [redacted]");
+		expect(account.label).toBe("a***@example.com on [redacted]");
 		expect(account.plan).toBe("Pro [redacted]");
 		expect(account.windows[0].label).toBe("Session [redacted]");
 		expect(account.windows[0].detail).toBe("token [redacted]");
