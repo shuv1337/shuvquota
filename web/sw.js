@@ -1,16 +1,16 @@
-const CACHE_VERSION = "v25";
+const CACHE_VERSION = "v26";
 const SHELL_CACHE = `shuvquota-shell-${CACHE_VERSION}`;
 const STATIC_CACHE = `shuvquota-static-${CACHE_VERSION}`;
 
 const SHELL_URLS = [
 	"/index.html",
-	"/app.js?v=22",
+	"/app.js?v=23",
 	"/quota-risk.js?v=16",
 	"/quota-model.js?v=3",
 	"/providers.js?v=1",
 	"/history-view.js?v=3",
 	"/history-model.js?v=3",
-	"/styles.css?v=21",
+	"/styles.css?v=22",
 	"/history.css?v=2",
 	"/manifest.webmanifest",
 	"/apple-touch-icon.png",

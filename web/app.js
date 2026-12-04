@@ -35,6 +35,7 @@ const state = {
 };
 
 const elements = {
+	exhaustedToggle: document.querySelector("#exhausted-toggle"),
 	emptyState: document.querySelector("#empty-state"),
 	emptyStateDetail: document.querySelector("#empty-state span"),
 	emptyStateTitle: document.querySelector("#empty-state strong"),
@@ -404,10 +405,19 @@ function renderGroup(group, now) {
 
 function renderExhausted(exhausted, now) {
 	if (exhausted.count === 0) return null;
-	const fold = element("details", { className: "exhausted-fold" });
+	const fold = element("details", { className: "exhausted-fold", attributes: { id: "exhausted-accounts" } });
+	const title = element("span");
 	fold.open = state.exhaustedOpen;
-	fold.addEventListener("toggle", () => {
+	const sync = () => {
 		state.exhaustedOpen = fold.open;
+		const action = fold.open ? "Hide" : "Show";
+		elements.exhaustedToggle.textContent = `${action} exhausted accounts`;
+		elements.exhaustedToggle.setAttribute("aria-expanded", String(fold.open));
+		title.textContent = `${action} ${describeExhausted(exhausted, now)}`;
+	};
+	sync();
+	fold.addEventListener("toggle", () => {
+		if (fold.isConnected) sync();
 	});
 	fold.append(
 		element("summary", { attributes: { "data-focus-id": "exhausted" } }, [
@@ -415,7 +425,7 @@ function renderExhausted(exhausted, now) {
 				className: "row-chevron",
 				attributes: { src: "/icons/ui/chevron-down.svg", alt: "", width: 14, height: 14 },
 			}),
-			element("span", { text: describeExhausted(exhausted, now) }),
+			title,
 		]),
 		element("div", { className: "group-rows" }, exhausted.rows.map(row => renderRow(row, { now, showIcon: true }))),
 	);
@@ -493,7 +503,7 @@ function renderAccountOption(row, providerHidden, keys) {
 	return element("li", { className: "account-option", attributes: { "data-risk": row.state.risk.id } }, [
 		element("label", { attributes: { for: id } }, [
 			checkbox,
-			element("span", { className: "account-option-name", text: row.title }),
+			element("span", { className: "account-option-name", text: row.account.label ?? row.title }),
 			element("span", { className: "account-option-status", text: accountStatus(row) }),
 		]),
 	]);
@@ -540,7 +550,7 @@ function renderFilterOption(group, full, allIds) {
 		]),
 	]);
 	const item = element("li", { className: "provider-option" }, [line]);
-	if (rows.length >= 2) {
+	if (rows.length > 0) {
 		const expanded = state.expandedFilterProviders.has(provider.id);
 		const listId = `filter-accounts-${provider.id}`;
 		const toggle = element("button", {
@@ -559,10 +569,10 @@ function renderFilterOption(group, full, allIds) {
 			renderOverview();
 		});
 		line.append(toggle);
-		if (expanded) {
-			item.append(element("ul", { className: "account-options", attributes: { id: listId } },
-				rows.map(row => renderAccountOption(row, providerHidden, keys))));
-		}
+		item.append(element("ul", {
+			className: "account-options",
+			attributes: { id: listId, hidden: expanded ? null : "" },
+		}, expanded ? rows.map(row => renderAccountOption(row, providerHidden, keys)) : []));
 	}
 	line.append(only);
 	return item;
@@ -581,7 +591,7 @@ function renderFilter(full, overview) {
 	if (hiddenAccounts > 0) parts.push(`${hiddenAccounts} ${hiddenAccounts === 1 ? "account" : "accounts"} hidden`);
 	const label = parts.join(" · ");
 
-	elements.filterButton.hidden = allIds.length < 2 && full.totals.accounts < 2;
+	elements.filterButton.hidden = allIds.length === 0;
 	elements.filterButton.classList.toggle("is-filtered", filtered);
 	elements.filterButton.setAttribute("aria-label", filtered
 		? `Choose providers and accounts: ${label}`
@@ -611,6 +621,7 @@ function renderOverview() {
 			text: state.isLoading ? "Scanning local provider quotas…" : "Quota data has not loaded yet.",
 		}));
 		elements.filterButton.hidden = true;
+		elements.exhaustedToggle.hidden = true;
 		elements.emptyState.hidden = true;
 		elements.overviewSummary.textContent = state.isLoading ? "Scanning providers…" : "No data yet";
 		return;
@@ -625,9 +636,13 @@ function renderOverview() {
 
 	const focused = document.activeElement?.closest?.("[data-focus-id]")?.dataset.focusId ?? null;
 	const filter = renderFilter(full, overview);
+	const exhausted = renderExhausted(overview.exhausted, now);
+	elements.exhaustedToggle.hidden = !exhausted;
+	if (exhausted) elements.exhaustedToggle.setAttribute("aria-controls", exhausted.id);
+	else elements.exhaustedToggle.removeAttribute("aria-controls");
 	elements.providerList.replaceChildren(
 		...overview.groups.map(group => renderGroup(group, now)),
-		...[renderExhausted(overview.exhausted, now)].filter(Boolean),
+		...[exhausted].filter(Boolean),
 	);
 	if (focused) {
 		const target = [...document.querySelectorAll("[data-focus-id]")].find(node => node.dataset.focusId === focused);
@@ -635,7 +650,7 @@ function renderOverview() {
 	}
 
 	elements.overviewSummary.textContent = describeTotals(overview.totals);
-	elements.emptyState.hidden = overview.groups.length > 0;
+	elements.emptyState.hidden = overview.groups.length > 0 || Boolean(exhausted);
 	elements.emptyStateTitle.textContent = filter.nothingShown ? "Everything is hidden." : "No accounts to show.";
 	elements.emptyStateDetail.textContent = filter.nothingShown
 		? "Choose what to show with the filter button, or show all."
@@ -798,6 +813,12 @@ function initializeNavigation() {
 
 function initializeEvents() {
 	elements.refreshButton.addEventListener("click", () => refreshQuota({ manual: true }));
+	elements.exhaustedToggle.addEventListener("click", () => {
+		const fold = document.getElementById("exhausted-accounts");
+		if (!fold) return;
+		fold.open = !fold.open;
+		if (fold.open) fold.querySelector("summary").focus();
+	});
 	elements.filterButton.addEventListener("click", openFilter);
 	elements.filterDone.addEventListener("click", () => elements.filterDialog.close());
 	elements.filterShowAll.addEventListener("click", showAll);
