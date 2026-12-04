@@ -239,6 +239,23 @@ describe("summaries", () => {
 		expect(lines).toMatch(/● Cursor-3 +40%/);
 	});
 
+	test("Antigravity headlines Gemini weekly over other-model buckets", () => {
+		const reset = new Date(NOW + 5 * 24 * 60 * 60 * 1000).toISOString();
+		const windows = [
+			{ id: "gemini-weekly", label: "Weekly", percentRemaining: 88, resetsAt: reset },
+			{ id: "gemini-5h", label: "5h", percentRemaining: 89 },
+			{ id: "other-weekly", label: "Claude And GPT Models Weekly", percentRemaining: 0,
+				resetsAt: new Date(NOW + 26 * 60 * 60 * 1000).toISOString() },
+		];
+		expect(summaryPercents({ providerId: "antigravity", kind: "account", account: { windows } }))
+			.toEqual([{ label: "", percent: 88 }]);
+		const lines = renderShell(view({ snapshot: { schemaVersion: 2, providers: [{ id: "antigravity", name: "Antigravity",
+			accounts: [{ label: "ultra-1", status: "ok", windows }] }] } }),
+		{ cols: 50, rows: 12 }, { now: NOW, color: false }).lines.join("\n");
+		expect(lines).toMatch(/● ultra-1 +88%/);
+		expect(lines).toMatch(/Resets in 5d/);
+	});
+
 	test("other providers show their lowest window", () => {
 		const card = { providerId: "codex", kind: "account", account: { windows: [
 			{ id: "5h", label: "5h", percentRemaining: 80 }, { id: "weekly", label: "Weekly", percentRemaining: 23 },
