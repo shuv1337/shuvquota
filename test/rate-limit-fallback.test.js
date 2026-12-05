@@ -8,13 +8,14 @@ import { fetchUsage as fetchCodexUsage } from "../lib/codex-usage.js";
 import { fetchGrokUsage } from "../lib/grok-usage.js";
 import { fetchAntigravityUsage } from "../lib/antigravity-usage.js";
 import { RESET_CREDITS_URL, USAGE_URL } from "../lib/constants.js";
-import { resolveUsageCache, tokenFingerprint, usageCacheKey, withLastGoodUsage } from "../lib/providers/_util.js";
+import { RETRY_PHRASE_RETRYING, resolveUsageCache, usageCacheKey, withLastGoodUsage } from "../lib/providers/_util.js";
 import { createCodexProvider } from "../lib/providers/codex.js";
 import { createGrokProvider } from "../lib/providers/grok.js";
 import { createAntigravityProvider } from "../lib/providers/antigravity.js";
+import { createCursorProvider } from "../lib/providers/cursor.js";
 import { createOpenCodeGoProvider } from "../lib/providers/opencode-go.js";
 import { loadSnapshot } from "../lib/quota.js";
-import { normalizeGenericAccount, toDisplaySnapshot, toPublicSnapshot } from "../lib/snapshot.js";
+import { normalizeCachedAccount, normalizeCodexAccount, normalizeGenericAccount, safePublicError, toDisplaySnapshot, toPublicSnapshot } from "../lib/snapshot.js";
 import { renderCompact } from "../lib/tui/render.js";
 import { stripAnsi } from "../lib/tui/width.js";
 
@@ -92,6 +93,24 @@ describe("brief retry", () => {
 		expect(waits).toEqual([]);
 		expect(calls).toBe(1);
 	});
+
+	test("a retry that throws or is aborted returns the first 429", async () => {
+		const first = tooMany("1");
+		let calls = 0;
+		const thrown = await sendWithRateLimitRetry(async () => {
+			if (calls++ === 0) return first;
+			throw new Error("socket hang up");
+		}, { now: () => 0, sleep: async () => {} });
+		expect(thrown).toBe(first);
+		const controller = new AbortController();
+		const second = tooMany();
+		calls = 0;
+		const aborted = await sendWithRateLimitRetry(async () => (calls++ === 0 ? second : Response.json({})), {
+			now: () => 0, signal: controller.signal, sleep: async () => { controller.abort(); },
+		});
+		expect(aborted).toBe(second);
+		expect(calls).toBe(1);
+	});
 });
 
 describe("Codex 429 handling", () => {
@@ -115,15 +134,18 @@ describe("Codex 429 handling", () => {
 		expect(usage.rate_limit_reset_credits.available_count).toBe(1);
 	});
 
-	test("a long Retry-After is reported at once as rate limited with its deadline", async () => {
+	test("a long Retry-After is reported at once as rate limited with its deadline; the 429 body is released", async () => {
 		const waits = [];
+		const replies = [];
 		const usage = await fetchCodexUsage({ access: "fixture-access" }, {
 			now: () => +NOW,
 			sleep: async ms => { waits.push(ms); },
-			fetchFn: async () => tooMany("60"),
+			fetchFn: async () => { const reply = tooMany("60"); replies.push(reply); return reply; },
 		});
 		expect(waits).toEqual([]);
 		expect(usage).toEqual({ error: "Rate limited; retry in 60 seconds", rateLimited: true, retryAt: +NOW + MINUTE });
+		expect(replies).toHaveLength(2);
+		for (const reply of replies) expect(reply.bodyUsed).toBe(true);
 	});
 
 	test("a rate-limited reset-credit call never hides usage", async () => {
@@ -171,6 +193,7 @@ describe("other providers report rateLimited + retryAt", () => {
 });
 
 describe("shared last-known fallback", () => {
+	const codexKey = id => usageCacheKey("codex", id);
 	function codexProvider(fetchUsage, usageCache, accounts = [{ label: "work", accountId: "acct-1", access: "fixture-at-1" }]) {
 		return createCodexProvider({
 			home, env: {}, now: () => +NOW, usageCache, fetchUsage,
@@ -178,89 +201,182 @@ describe("shared last-known fallback", () => {
 		});
 	}
 	const scan = async (provider, now = NOW) => (await loadSnapshot({ providers: [provider], now })).providers[0].accounts;
+	const limited = (retryAt) => ({ error: "HTTP 429", rateLimited: true, ...(retryAt ? { retryAt } : {}) });
 
-	test("success persists by identity fingerprint; a 429 then serves the fresh reading as stale ok", async () => {
+	test("success stores an allowlisted reading; a 429 then serves it as stale ok", async () => {
 		const cache = new Map();
-		let reply = { usage: { ...codexUsage(25), email: "leak@example.com", user_id: "user-x", account_id: "acct-1" } };
+		let reply = { usage: { ...codexUsage(25), email: "leak@example.com", user_id: "user-x", account_id: "acct-1",
+			access_token: "fixture-leaked-token",
+			rate_limit_reset_credits: { available_count: 2, account_id: "nested-acct", email: "nested@example.com", credits: [] } } };
 		const provider = codexProvider(async () => reply, cache);
 		const [fresh] = await scan(provider);
 		expect(fresh.status).toBe("ok");
 		expect(fresh.staleAt).toBeUndefined();
-		expect([...cache.keys()]).toEqual([tokenFingerprint("acct-1")]);
-		expect(JSON.stringify([...cache.entries()])).not.toContain("fixture-at-1");
-		for (const echoed of ["leak@example.com", "user-x", "acct-1"]) expect(JSON.stringify([...cache.values()])).not.toContain(echoed);
+		expect([...cache.keys()]).toEqual([codexKey("acct-1")]);
+		const [entry] = cache.values();
+		expect(Object.keys(entry.data).sort()).toEqual(["extras", "windows"]);
+		const stored = JSON.stringify(entry);
+		for (const secret of ["leak@", "user-x", "acct-1", "fixture-leaked-token", "fixture-at-1", "nested-acct", "nested@", "work"]) {
+			expect(stored).not.toContain(secret);
+		}
 
 		reply = { error: "Rate limited; retry in 240 seconds", rateLimited: true, retryAt: +NOW + 16 * MINUTE };
 		const [stale] = await scan(provider, new Date(+NOW + 12 * MINUTE));
 		expect(stale).toMatchObject({
+			label: "work",
 			status: "ok",
-			error: "Rate limited; showing data from 12m ago; retrying in 4m",
+			error: "Rate limited; showing data from 12m ago; server asks to wait 4m",
 			staleAt: NOW.toISOString(),
 		});
 		expect(stale.windows.map(w => w.percentRemaining)).toEqual([75, 40]);
+		expect(stale.extras.find(e => e.id === "banked-resets")?.value).toBe("2");
+		// The non-Claude phrasing survives the public whitelist and downstream rate-limit matching.
+		expect(safePublicError(stale.error)).toBe(stale.error);
+		expect(/rate[ -]?limit/i.test(stale.error)).toBe(true);
 	});
 
-	test("relative Codex resets in a stale reading count from when it was read", async () => {
-		const readAt = +NOW - 30 * MINUTE;
-		const cache = new Map([[tokenFingerprint("acct-1"), { data: { rate_limit: { primary_window: { used_percent: 10, reset_after_seconds: 3600 } } }, at: readAt }]]);
-		const [account] = await scan(codexProvider(async () => ({ error: "HTTP 429", rateLimited: true }), cache));
-		expect(account.windows[0].resetsAt).toBe(new Date(readAt + HOUR).toISOString());
+	test("relative resets are fixed when the reading is stored, so replays keep the original time", async () => {
+		const cache = new Map();
+		let reply = { usage: { rate_limit: { primary_window: { used_percent: 10, reset_after_seconds: 3600 } } } };
+		const provider = codexProvider(async () => reply, cache);
+		await scan(provider);
+		reply = limited();
+		const [account] = await scan(provider, new Date(+NOW + 30 * MINUTE));
+		expect(account.windows[0].resetsAt).toBe(new Date(+NOW + HOUR).toISOString());
 	});
 
 	test("a 429 with an expired (>24h) reading stays an error", async () => {
-		const cache = new Map([[tokenFingerprint("acct-1"), { data: codexUsage(), at: +NOW - 25 * HOUR }]]);
-		const [account] = await scan(codexProvider(async () => ({ error: "HTTP 429", rateLimited: true }), cache));
+		const cache = new Map();
+		let reply = { usage: codexUsage() };
+		const provider = codexProvider(async () => reply, cache);
+		await scan(provider, new Date(+NOW - 25 * HOUR));
+		reply = limited();
+		const [account] = await scan(provider);
 		expect(account.status).toBe("error");
 		expect(account.error).toBe("HTTP 429");
 		expect(account.staleAt).toBeUndefined();
 	});
 
 	test("non-429 failures never fall back", async () => {
-		const cache = new Map([[tokenFingerprint("acct-1"), { data: codexUsage(), at: +NOW - MINUTE }]]);
-		for (const reply of [{ error: "HTTP 500" }, { error: "HTTP 401" }, { error: "Request timed out" }]) {
-			const [account] = await scan(codexProvider(async () => reply, cache));
+		const cache = new Map();
+		let reply = { usage: codexUsage() };
+		const provider = codexProvider(async () => reply, cache);
+		await scan(provider, new Date(+NOW - MINUTE));
+		for (reply of [{ error: "HTTP 500" }, { error: "HTTP 401" }, { error: "Request timed out" }]) {
+			const [account] = await scan(provider);
 			expect(account.status).toBe("error");
 			expect(account.windows).toEqual([]);
 		}
 	});
 
+	test("a reading with no windows is never admitted, and never produces a stale notice", async () => {
+		const cache = new Map();
+		let reply = { usage: codexUsage(25) };
+		const provider = codexProvider(async () => reply, cache);
+		await scan(provider, new Date(+NOW - 10 * MINUTE));
+		reply = { usage: {} };
+		const [empty] = await scan(provider, new Date(+NOW - 5 * MINUTE));
+		expect(empty.status).toBe("error");
+		reply = limited();
+		const [stale] = await scan(provider);
+		expect(stale).toMatchObject({ status: "ok", error: "Rate limited; showing data from 10m ago" });
+
+		// Only an empty reading ever seen: the 429 stays a plain error.
+		const lonely = codexProvider(async () => reply, new Map(), [{ label: "two", accountId: "acct-2", access: "fixture-at-2" }]);
+		reply = { usage: {} };
+		await scan(lonely, new Date(+NOW - MINUTE));
+		reply = limited();
+		const [plain] = await scan(lonely);
+		expect(plain).toMatchObject({ status: "error", error: "HTTP 429" });
+		expect(plain.error).not.toContain("showing data");
+
+		// A tampered cached view with no usable window reports the 429, not a notice.
+		const forged = normalizeCodexAccount({ label: "x" }, { cached: { windows: [{ nope: true }].slice(1) }, notice: "Rate limited; showing data from 1m ago",
+			staleAt: NOW.toISOString(), rateLimitError: "HTTP 429" });
+		expect(forged).toMatchObject({ status: "error", error: "HTTP 429" });
+		expect(normalizeCachedAccount({}, { cached: { windows: [] }, rateLimitError: "HTTP 429" }).error).toBe("HTTP 429");
+	});
+
 	test("readings are isolated per account", async () => {
-		const cache = new Map([[tokenFingerprint("acct-1"), { data: codexUsage(25), at: +NOW - MINUTE }]]);
-		const provider = codexProvider(async () => ({ error: "HTTP 429", rateLimited: true }), cache, [
+		const cache = new Map();
+		let reply = { usage: codexUsage(25) };
+		const accounts = [
 			{ label: "one", accountId: "acct-1", access: "fixture-at-1" },
 			{ label: "two", accountId: "acct-2", access: "fixture-at-2" },
-		]);
-		const [one, two] = await scan(provider);
+		];
+		await scan(codexProvider(async () => reply, cache, accounts.slice(0, 1)), new Date(+NOW - MINUTE));
+		reply = limited();
+		const [one, two] = await scan(codexProvider(async () => reply, cache, accounts));
 		expect(one).toMatchObject({ status: "ok", error: "Rate limited; showing data from 1m ago" });
 		expect(two).toMatchObject({ status: "error", error: "HTTP 429" });
 	});
 
+	test("Antigravity credentials without a verified email never share a reading through a common project", async () => {
+		const cache = new Map();
+		const bucket = fraction => ({ usage: { groups: [{ id: "gemini", displayName: "Gemini", buckets: [{ bucketId: "5h", window: "5h", remainingFraction: fraction }] }] } });
+		const replies = { "fixture-ag-a": bucket(0.58), "fixture-ag-b": limited() };
+		const provider = createAntigravityProvider({ home, env: {}, now: () => +NOW, usageCache: cache,
+			fetchUsage: async account => replies[account.access],
+			external: () => ["a", "b"].map(id => ({ label: id, kind: "harness", source: `/fixture/${id}.db`,
+				access: `fixture-ag-${id}`, refresh: `fixture-ag-refresh-${id}`, projectId: "shared-project" })) });
+		const [a, b] = await scan(provider);
+		expect(a.status).toBe("ok");
+		expect(b).toMatchObject({ status: "error", error: "HTTP 429" });
+		expect([...cache.keys()]).toEqual([usageCacheKey("antigravity", "fixture-ag-refresh-a")]);
+	});
+
 	test("a matched proxx record still wins over the stale reading", async () => {
-		const cache = new Map([[tokenFingerprint("acct-1"), { data: codexUsage(90), at: +NOW - MINUTE }]]);
+		const cache = new Map();
+		let reply = { usage: codexUsage(90) };
 		const provider = createCodexProvider({
-			home, now: () => +NOW, usageCache: cache,
-			env: { PROXX_AUTH_TOKEN: "fixture-proxx" },
-			fetchProxx: async () => ({ success: true, data: { accounts: [] } }),
-			fetchUsage: async () => ({ error: "HTTP 429", rateLimited: true }),
-			external: () => [{ label: "work", kind: "harness", source: "/x", accountId: "acct-1", access: "fixture-at-1" }],
+			home, now: () => +NOW, usageCache: cache, env: {},
+			fetchUsage: async () => reply,
+			external: () => [],
 		});
-		const result = await provider.fetch({ provider: "codex", label: "work", kind: "harness", readOnly: true,
-			accountId: "acct-1", access: "fixture-at-1", remoteUsage: codexUsage(5) }, { now: NOW });
-		expect(result).toEqual({ usage: codexUsage(5) });
+		const account = { provider: "codex", label: "work", kind: "harness", readOnly: true, accountId: "acct-1", access: "fixture-at-1" };
+		await provider.fetch(account, { now: NOW });
+		reply = limited();
+		expect(await provider.fetch({ ...account, remoteUsage: codexUsage(5) }, { now: NOW })).toEqual({ usage: codexUsage(5) });
+	});
+
+	test("Grok keeps a read-only fallback session's 429 so the last reading still shows", async () => {
+		const cache = new Map();
+		let primary = Response.json({ config: { creditUsagePercent: 30 } });
+		const fallbackReply = () => tooMany("120");
+		let clock = +NOW;
+		const provider = createGrokProvider({ home, env: {}, now: () => clock, usageCache: cache, sleep: async () => {},
+			fetchFn: async (_url, init) => (init.headers.Authorization === "Bearer fixture-grok-primary" ? primary : fallbackReply()),
+			external: () => [
+				{ label: "native", kind: "harness", source: "/fixture/native.json", access: "fixture-grok-primary", accountId: "xai-1" },
+				{ label: "pi", kind: "harness", source: "/fixture/pi.json", access: "fixture-grok-fallback", accountId: "xai-1" },
+			] });
+		const [account] = await provider.discoverAccounts();
+		expect((await provider.fetch(account, { now: NOW })).usage).toBeDefined();
+		primary = Response.json({ error: "User does not have Grok Code CLI permission" }, { status: 403 });
+		clock = +NOW + 5 * MINUTE;
+		const result = await provider.fetch(account, { now: new Date(clock) });
+		expect(result.notice).toBe("Rate limited; showing data from 5m ago; server asks to wait 2m");
+		const snapshot = provider.normalize(account, result, new Date(+NOW + 5 * MINUTE));
+		expect(snapshot).toMatchObject({ status: "ok", staleAt: NOW.toISOString() });
+		expect(snapshot.windows[0].percentRemaining).toBe(70);
 	});
 
 	test("the wrapper strips the internal marker and keeps extra success fields", () => {
 		const cache = new Map();
-		expect(withLastGoodUsage({ usage: { a: 1 }, readOnlyFallback: true }, "sha256:k", cache, 0))
-			.toEqual({ usage: { a: 1 }, readOnlyFallback: true });
-		expect(withLastGoodUsage({ error: "x", rateLimited: true, retryAt: 5 }, "sha256:none", cache, 0)).toEqual({ error: "x" });
-		expect(withLastGoodUsage({ error: "x", rateLimited: true }, null, cache, 0)).toEqual({ error: "x" });
-		expect(usageCacheKey("sha256:abc")).toBe("sha256:abc");
-		expect(usageCacheKey("person@example.com")).toBe(tokenFingerprint("person@example.com"));
-		expect(usageCacheKey("")).toBeNull();
+		const normalize = (good, at) => normalizeGenericAccount({}, good, at);
+		const key = usageCacheKey("cursor", "fixture-key");
+		expect(withLastGoodUsage({ usage: { windows: [{ id: "a", label: "A", percentUsed: 1 }] }, email: "x@example.com" }, { key, cache, now: 0, normalize }))
+			.toEqual({ usage: { windows: [{ id: "a", label: "A", percentUsed: 1 }] }, email: "x@example.com" });
+		expect(withLastGoodUsage({ error: "x", rateLimited: true, retryAt: 5 }, { key: usageCacheKey("cursor", "none"), cache, now: 0 })).toEqual({ error: "x" });
+		expect(withLastGoodUsage({ error: "x", rateLimited: true }, { key: null, cache, now: 0 })).toEqual({ error: "x" });
+		expect(withLastGoodUsage({ error: "x", rateLimited: true, retryAt: 90_000 }, { key, cache, now: 30_000, retryPhrase: RETRY_PHRASE_RETRYING }).notice)
+			.toBe("Rate limited; showing data from 30s ago; retrying in 1m");
+		expect(usageCacheKey("codex", "person@example.com")).toMatch(/^sha256:[0-9a-f]{64}$/);
+		expect(usageCacheKey("codex", "x")).not.toBe(usageCacheKey("grok", "x"));
+		expect(usageCacheKey("codex", "")).toBeNull();
 	});
 
-	test("file cache: per-provider file, 0600, fingerprint keys, no email or token", async () => {
+	test("file cache: per-provider file, 0600, full-hash keys, no email or token", async () => {
 		let reply = { usage: { groups: [{ id: "gemini", displayName: "Gemini", buckets: [{ bucketId: "5h", window: "5h", remainingFraction: 0.5 }] }] } };
 		const external = () => [{ label: "ag", kind: "harness", source: "/fixture/ag.db", access: "fixture-ag-access",
 			refresh: "fixture-ag-refresh", email: "person@example.com", projectId: "proj" }];
@@ -270,14 +386,15 @@ describe("shared last-known fallback", () => {
 		expect(file).toBe(join(home, ".local", "state", "shuvquota", "antigravity-usage.json"));
 		expect(statSync(file).mode & 0o777).toBe(0o600);
 		const text = readFileSync(file, "utf-8");
-		for (const secret of ["person@example.com", "fixture-ag-access", "fixture-ag-refresh"]) expect(text).not.toContain(secret);
-		expect(Object.keys(JSON.parse(text).entries)).toEqual([tokenFingerprint("person@example.com")]);
+		for (const secret of ["person@example.com", "fixture-ag-access", "fixture-ag-refresh", "proj"]) expect(text).not.toContain(secret);
+		expect(Object.keys(JSON.parse(text).entries)).toEqual([usageCacheKey("antigravity", "person@example.com")]);
 
 		// A fresh provider instance (next one-shot run) falls back from disk.
-		reply = { error: "HTTP 429", rateLimited: true };
+		reply = limited();
 		const later = createAntigravityProvider({ home, env: {}, now: () => +NOW, external, fetchUsage: async () => reply });
 		const [account] = await scan(later, new Date(+NOW + 3 * HOUR + 5 * MINUTE));
-		expect(account).toMatchObject({ status: "ok", error: "Rate limited; showing data from 3h 5m ago", staleAt: NOW.toISOString() });
+		expect(account).toMatchObject({ status: "ok", error: "Rate limited; showing data from 3h 5m ago", staleAt: NOW.toISOString(),
+			email: "person@example.com" });
 	});
 
 	test("cache file paths honor SHUVQUOTA_USAGE_CACHE_DIR and Claude's override", () => {
@@ -307,24 +424,54 @@ describe("shared last-known fallback", () => {
 		replies = [tooMany(), tooMany("900")];
 		const result = await provider.fetch(account, { now: new Date(+NOW + 2 * MINUTE) });
 		expect(waits).toEqual([1000]);
-		expect(result.notice).toBe("Rate limited; showing data from 2m ago; retrying in 13m");
-		expect(JSON.stringify([...cache.keys()])).not.toContain("fixture-go-key");
-		const snapshot = normalizeGenericAccount(account, result, NOW);
+		expect(result.notice).toBe("Rate limited; showing data from 2m ago; server asks to wait 13m");
+		expect(JSON.stringify([...cache.entries()])).not.toContain("fixture-go-key");
+		const snapshot = provider.normalize(account, result, NOW);
 		expect(snapshot).toMatchObject({ status: "ok", staleAt: NOW.toISOString() });
 		expect(snapshot.error).toBe(result.notice);
+	});
+
+	test("Cursor stale cards keep the email learned from the account side, not from the cache", async () => {
+		const { mkdirSync, writeFileSync } = await import("node:fs");
+		const stateDir = join(home, "t3");
+		mkdirSync(stateDir);
+		writeFileSync(join(stateDir, "settings.json"), JSON.stringify({ providerInstances: {
+			one: { driver: "cursor", displayName: "Personal", environment: [{ name: "CURSOR_API_KEY", value: "fixture-cursor-key" }] },
+		} }));
+		const cache = new Map();
+		let usageReply = () => Response.json({ billingCycleEnd: "1791504000000", planUsage: { totalPercentUsed: 40 } });
+		const provider = createCursorProvider({ stateDir, usageCache: cache, now: () => +NOW, sleep: async () => {},
+			fetchFn: async url => {
+				if (url.endsWith("exchange_user_api_key")) return Response.json({ accessToken: "fixture-cursor-access" });
+				if (url.endsWith("GetMe")) return Response.json({ email: "seat.owner@example.com" });
+				return usageReply();
+			} });
+		await loadSnapshot({ providers: [provider], now: NOW });
+		expect(JSON.stringify([...cache.entries()])).not.toContain("seat.owner");
+		const limitedReplies = [];
+		usageReply = () => { const reply = tooMany("600"); limitedReplies.push(reply); return reply; };
+		const snapshot = await loadSnapshot({ providers: [provider], now: new Date(+NOW + MINUTE) });
+		expect(limitedReplies.length).toBeGreaterThan(0);
+		for (const reply of limitedReplies) expect(reply.bodyUsed).toBe(true);
+		const account = snapshot.providers[0].accounts[0];
+		expect(account).toMatchObject({ status: "ok", email: "seat.owner@example.com", staleAt: NOW.toISOString() });
+		expect(account.windows.map(w => w.percentRemaining)).toEqual([60]);
 	});
 });
 
 describe("projection and rendering of stale accounts", () => {
 	async function staleSnapshot() {
-		const provider = createCodexProvider({
-			home, env: {}, now: () => +NOW,
-			usageCache: new Map([[tokenFingerprint("acct-1"), { data: codexUsage(25), at: +NOW - 12 * MINUTE }]]),
-			fetchUsage: async () => ({ error: "HTTP 429", rateLimited: true, retryAt: +NOW + 4 * MINUTE }),
+		const cache = new Map();
+		let reply = { usage: codexUsage(25) };
+		const deps = {
+			home, env: {}, now: () => +NOW, usageCache: cache,
+			fetchUsage: async () => reply,
 			external: () => [{ label: "work", kind: "harness", source: "/home/someone/.codex/auth.json", accountId: "acct-1",
 				access: "fixture-secret-access", email: "person@example.com" }],
-		});
-		return loadSnapshot({ providers: [provider], now: NOW });
+		};
+		await loadSnapshot({ providers: [createCodexProvider(deps)], now: new Date(+NOW - 12 * MINUTE) });
+		reply = { error: "HTTP 429", rateLimited: true, retryAt: +NOW + 4 * MINUTE };
+		return loadSnapshot({ providers: [createCodexProvider(deps)], now: NOW });
 	}
 
 	test("public projection copies staleAt and still masks and drops everything else", async () => {
@@ -333,7 +480,7 @@ describe("projection and rendering of stale accounts", () => {
 		const account = pub.providers[0].accounts[0];
 		expect(account.status).toBe("ok");
 		expect(account.staleAt).toBe(new Date(+NOW - 12 * MINUTE).toISOString());
-		expect(account.error).toBe("Rate limited; showing data from 12m ago; retrying in 4m");
+		expect(account.error).toBe("Rate limited; showing data from 12m ago; server asks to wait 4m");
 		expect(account.email).toBe("p***@example.com");
 		expect(Object.keys(account).sort()).toEqual(["email", "error", "extras", "label", "plan", "staleAt", "status", "windows"]);
 		const text = JSON.stringify(pub);
@@ -355,6 +502,6 @@ describe("projection and rendering of stale accounts", () => {
 
 	test("--compact shows the stale notice under the account", async () => {
 		const lines = renderCompact(await staleSnapshot(), { now: NOW, color: false }).map(stripAnsi);
-		expect(lines).toContain("  ▲ Rate limited; showing data from 12m ago; retrying in 4m");
+		expect(lines).toContain("  ▲ Rate limited; showing data from 12m ago; server asks to wait 4m");
 	});
 });

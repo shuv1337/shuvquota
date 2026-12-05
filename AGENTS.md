@@ -74,10 +74,14 @@ Low quota is successful data, not another status. Windows use
 **`percentRemaining` and `resetsAt`**. Derive severity in presentation code.
 
 A provider fetch result that failed on HTTP 429 carries `rateLimited: true`
-(and `retryAt` when known). The shared wrapper (`withLastGoodUsage`) answers it
-with the last good reading of that identity (≤24h) as `{ usage, notice, staleAt }`;
-normalizers show `notice` as a soft error (status stays `ok`) and copy the ISO
-`staleAt` onto the account. Other failures never fall back.
+(and `retryAt` when known). The shared wrapper (`withLastGoodUsage`) stores a
+success only as the allowlisted `cachedSnapshotData` view (normalized windows,
+extras, plan; ≥1 window) under `usageCacheKey(provider, identity)`, where the
+identity is the verified account id/email or else the credential itself. A
+later 429 is answered with that reading (≤24h) as
+`{ cached, notice, staleAt, rateLimitError }`; every normalizer renders it via
+`normalizeCachedAccount` (status stays `ok`, `staleAt` copied onto the account).
+Other failures never fall back.
 
 Public projection is constructive: copy permitted fields, sanitize every display
 string, and always mask email. `toPublicSnapshot()` never accepts an email reveal
