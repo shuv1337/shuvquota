@@ -41,6 +41,8 @@ validation evidence is in `docs/v2-validation.md`; model outcomes are in
 | Provider registry/adapters | `lib/providers/` |
 | Independent enrollment | `lib/provider-oauth.js`, existing OAuth helpers |
 | Read-only discovery / raw provider HTTP | `lib/*-accounts.js`, `lib/*-usage.js`, `lib/*-tokens.js` |
+| HTTP 429 brief retry / Retry-After parsing | `lib/rate-limit.js` |
+| Last-known usage cache (stale fallback on 429) | `lib/usage-cache.js`, `withLastGoodUsage` in `lib/providers/_util.js` |
 | Normalization and public/display projection | `lib/snapshot.js` |
 | Parallel discovery/fetch/single-flight | `lib/quota.js` |
 | Width/layout/rendering (one-shot cards and list) | `lib/tui/{width,layout,render}.js` |
@@ -70,6 +72,16 @@ progress; callback failures must not abort the scan.
 Snapshot schema is v2. Account status is exactly **`ok`, `error`, or `loading`**.
 Low quota is successful data, not another status. Windows use
 **`percentRemaining` and `resetsAt`**. Derive severity in presentation code.
+
+A provider fetch result that failed on HTTP 429 carries `rateLimited: true`
+(and `retryAt` when known). The shared wrapper (`withLastGoodUsage`) stores a
+success only as the allowlisted `cachedSnapshotData` view (normalized windows,
+extras, plan; ≥1 window) under `usageCacheKey(provider, identity)`, where the
+identity is the verified account id/email or else the credential itself. A
+later 429 is answered with that reading (≤24h) as
+`{ cached, notice, staleAt, rateLimitError }`; every normalizer renders it via
+`normalizeCachedAccount` (status stays `ok`, `staleAt` copied onto the account).
+Other failures never fall back.
 
 Public projection is constructive: copy permitted fields, sanitize every display
 string, and always mask email. `toPublicSnapshot()` never accepts an email reveal
