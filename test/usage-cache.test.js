@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, uti
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { USAGE_CACHE_VERSION, createUsageCache, reclaimLock, usageCacheKey } from "../lib/usage-cache.js";
+import { USAGE_CACHE_VERSION, acquireLock, createUsageCache, reclaimLock, usageCacheKey } from "../lib/usage-cache.js";
 
 const MODULE = fileURLToPath(new URL("../lib/usage-cache.js", import.meta.url));
 const reading = (percentUsed = 10) => ({ windows: [{ id: "w", label: "W", percentUsed, percentRemaining: 100 - percentUsed }], extras: [] });
@@ -97,14 +97,28 @@ test("only full-hash keys and v2 readings with windows are accepted", () => {
 	expect(stored(file).version).toBe(USAGE_CACHE_VERSION);
 });
 
-test("an unremovable stale lock gives up by the deadline instead of spinning", () => {
+test("something other than a lock file at the lock path is never removed and the write is skipped", () => {
 	const lock = `${file}.lock`;
 	mkdirSync(lock);
+	writeFileSync(join(lock, "keep"), "unrelated");
 	const old = (Date.now() - 20_000) / 1000;
 	utimesSync(lock, old, old);
 	const started = Date.now();
 	createUsageCache({ file, lockTimeoutMs: 50 }).set(usageCacheKey("codex", "a"), { data: reading(), at: 1 });
 	expect(Date.now() - started).toBeLessThan(1000);
+	expect(readFileSync(join(lock, "keep"), "utf-8")).toBe("unrelated");
+	expect(existsSync(file)).toBe(false);
+});
+
+test("a writer that lost its lock (reclaimed while stalled) knows it and releases nothing", () => {
+	const lockPath = `${file}.lock`;
+	const lock = acquireLock(lockPath, { timeoutMs: 50, staleMs: 10_000 });
+	expect(lock.owns()).toBe(true);
+	rmSync(lockPath);
+	writeFileSync(lockPath, "");
+	expect(lock.owns()).toBe(false);
+	lock.release();
+	expect(existsSync(lockPath)).toBe(true);
 });
 
 test("reclaiming a stale lock never removes a lock a new owner took meanwhile", () => {
