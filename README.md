@@ -180,8 +180,18 @@ Claude session's real account once through Anthropic's OAuth profile endpoint
 (cached per credential; expired tokens are never sent). Claude Code's expired
 session falls back to its own `oauthAccount` record in `~/.claude.json`.
 When Anthropic rate-limits a Claude account, shuvquota waits 5, 10, 20, then
-30 minutes between attempts and keeps showing the last good reading (up to 24
-hours old, held in memory) marked `▲ Rate limited; showing data from … ago`.
+30 minutes between attempts.
+
+For every provider, a rate-limited (HTTP 429) usage request does not blank the
+card. Codex, Grok, Antigravity, Cursor, and OpenCode Go retry once at once when
+the server asks for at most 5 seconds (`Retry-After`, or 1 second when absent).
+If the limit persists, the account keeps its last good reading (up to 24 hours
+old) marked `▲ Rate limited; showing data from … ago[; retrying in …]`, stays
+`ok`, and carries `staleAt` (when that reading was taken) in `--json` and the
+dashboard. Other failures never fall back. Readings persist across one-shot runs
+in `~/.local/state/shuvquota/<provider>-usage.json` (or under `$XDG_STATE_HOME`;
+mode `0600`, keyed by an identity hash, never a token or email). Set
+`SHUVQUOTA_USAGE_CACHE_DIR` to use another directory.
 Shuvcode's Claude login is read from its credential database
 (`~/.local/share/shuvcode/opencode.db`, Node 22.5+ for `node:sqlite`). OpenCode's
 `auth.json` is read only until OpenCode keeps credentials in its own database.

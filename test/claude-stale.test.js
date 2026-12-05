@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { fetchClaudeOAuthUsage } from "../lib/claude-usage.js";
-import { withLastGoodUsage } from "../lib/providers/claude.js";
+import { withLastGoodUsage } from "../lib/providers/_util.js";
+import { toClaudeUsageResult } from "../lib/providers/claude.js";
 import { normalizeClaudeAccount, toPublicSnapshot } from "../lib/snapshot.js";
 import { cardHeight, computeLayout } from "../lib/tui/layout.js";
 import { renderCard, renderCompact, renderTable } from "../lib/tui/render.js";
@@ -38,14 +39,15 @@ test("Claude strike count resets after an hour clear of rate limits", async () =
 test("a 429 serves the last good reading with a stale notice; other failures stay errors", () => {
 	const cache = new Map();
 	const data = { five_hour: { utilization: 40 } };
-	expect(withLastGoodUsage({ success: false, status: 429, error: "Rate limited; retry in 300 seconds" }, "k", cache, 0))
+	const claude = (raw, key, now) => withLastGoodUsage(toClaudeUsageResult(raw), key, cache, now);
+	expect(claude({ success: false, status: 429, error: "Rate limited; retry in 300 seconds" }, "k", 0))
 		.toEqual({ error: "Rate limited; retry in 300 seconds" });
-	expect(withLastGoodUsage({ success: true, data }, "k", cache, 0)).toEqual({ usage: data });
-	expect(withLastGoodUsage({ success: false, status: 429, retryAt: 22 * MINUTE }, "k", cache, 12 * MINUTE))
-		.toEqual({ usage: data, notice: "Rate limited; showing data from 12m ago; retrying in 10m" });
-	expect(withLastGoodUsage({ success: false, status: 401, error: "HTTP 401" }, "k", cache, MINUTE)).toEqual({ error: "HTTP 401" });
-	expect(withLastGoodUsage({ success: false, status: 429, error: "x" }, "other", cache, MINUTE)).toEqual({ error: "x" });
-	expect(withLastGoodUsage({ success: false, status: 429, error: "x" }, "k", cache, 25 * 60 * MINUTE)).toEqual({ error: "x" });
+	expect(claude({ success: true, data }, "k", 0)).toEqual({ usage: data });
+	expect(claude({ success: false, status: 429, retryAt: 22 * MINUTE }, "k", 12 * MINUTE))
+		.toEqual({ usage: data, notice: "Rate limited; showing data from 12m ago; retrying in 10m", staleAt: new Date(0).toISOString() });
+	expect(claude({ success: false, status: 401, error: "HTTP 401" }, "k", MINUTE)).toEqual({ error: "HTTP 401" });
+	expect(claude({ success: false, status: 429, error: "x" }, "other", MINUTE)).toEqual({ error: "x" });
+	expect(claude({ success: false, status: 429, error: "x" }, "k", 25 * 60 * MINUTE)).toEqual({ error: "x" });
 });
 
 function staleSnapshot() {
@@ -91,18 +93,18 @@ test("the last good reading survives across runs through the on-disk cache", asy
 
 		const data = { five_hour: { utilization: 40 } };
 		const first = createUsageCache({ home, env: {} });
-		withLastGoodUsage({ success: true, data }, "sha256:k", first, 0);
+		withLastGoodUsage({ usage: data }, "sha256:k", first, 0);
 		expect(statSync(file).mode & 0o777).toBe(0o600);
 		expect(readFileSync(file, "utf-8")).not.toContain("access");
 
 		// A fresh process (new cache instance) falls back to the stored reading on a 429.
 		const second = createUsageCache({ home, env: {} });
-		expect(withLastGoodUsage({ success: false, status: 429, retryAt: 10 * MINUTE }, "sha256:k", second, 5 * MINUTE))
-			.toEqual({ usage: data, notice: "Rate limited; showing data from 5m ago; retrying in 5m" });
+		expect(withLastGoodUsage({ error: "HTTP 429", rateLimited: true, retryAt: 10 * MINUTE }, "sha256:k", second, 5 * MINUTE))
+			.toEqual({ usage: data, notice: "Rate limited; showing data from 5m ago; retrying in 5m", staleAt: new Date(0).toISOString() });
 
 		// Concurrent writers merge rather than clobber each other's accounts.
-		withLastGoodUsage({ success: true, data }, "sha256:other", second, MINUTE);
-		withLastGoodUsage({ success: true, data }, "sha256:third", createUsageCache({ home, env: {} }), MINUTE);
+		withLastGoodUsage({ usage: data }, "sha256:other", second, MINUTE);
+		withLastGoodUsage({ usage: data }, "sha256:third", createUsageCache({ home, env: {} }), MINUTE);
 		const merged = createUsageCache({ home, env: {} });
 		for (const key of ["sha256:k", "sha256:other", "sha256:third"]) expect(merged.get(key)).toBeDefined();
 	} finally {
