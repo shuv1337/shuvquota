@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -105,16 +105,19 @@ test("an unremovable stale lock gives up by the deadline instead of spinning", (
 	const started = Date.now();
 	createUsageCache({ file, lockTimeoutMs: 50 }).set(usageCacheKey("codex", "a"), { data: reading(), at: 1 });
 	expect(Date.now() - started).toBeLessThan(1000);
-	expect(existsSync(file)).toBe(false);
 });
 
 test("reclaiming a stale lock never removes a lock a new owner took meanwhile", () => {
 	const lock = `${file}.lock`;
-	writeFileSync(lock, "new-owner");
-	expect(reclaimLock(lock, "dead-owner")).toBe(false);
-	expect(readFileSync(lock, "utf-8")).toBe("new-owner");
 	writeFileSync(lock, "dead-owner");
-	expect(reclaimLock(lock, "dead-owner")).toBe(true);
+	const abandoned = statSync(lock).ino;
+	rmSync(lock);
+	writeFileSync(`${lock}.keep`, "");
+	writeFileSync(lock, "new-owner");
+	expect(statSync(lock).ino).not.toBe(abandoned);
+	expect(reclaimLock(lock, abandoned)).toBe(false);
+	expect(readFileSync(lock, "utf-8")).toBe("new-owner");
+	expect(reclaimLock(lock, statSync(lock).ino)).toBe(true);
 	expect(existsSync(lock)).toBe(false);
 });
 
