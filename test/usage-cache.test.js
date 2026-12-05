@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { USAGE_CACHE_VERSION, createUsageCache, usageCacheKey } from "../lib/usage-cache.js";
+import { USAGE_CACHE_VERSION, createUsageCache, reclaimLock, usageCacheKey } from "../lib/usage-cache.js";
 
 const MODULE = fileURLToPath(new URL("../lib/usage-cache.js", import.meta.url));
 const reading = (percentUsed = 10) => ({ windows: [{ id: "w", label: "W", percentUsed, percentRemaining: 100 - percentUsed }], extras: [] });
@@ -63,7 +63,7 @@ test("get() sees readings another process stored after the first read", () => {
 	const key = usageCacheKey("codex", "late");
 	expect(server.get(key)).toBeUndefined();
 	createUsageCache({ file }).set(key, { data: reading(30), at: 5 });
-	expect(server.get(key)).toEqual({ data: reading(30), at: 5 });
+	expect(server.get(key)).toMatchObject({ data: { windows: [{ percentRemaining: 70 }] }, at: 5 });
 	const second = usageCacheKey("codex", "later");
 	createUsageCache({ file }).set(second, { data: reading(40), at: 6 });
 	expect(server.get(second)?.at).toBe(6);
@@ -95,4 +95,48 @@ test("only full-hash keys and v2 readings with windows are accepted", () => {
 	fresh.set(good, { data: reading(), at: 3 });
 	expect(readFileSync(file, "utf-8")).not.toContain("x@example.com");
 	expect(stored(file).version).toBe(USAGE_CACHE_VERSION);
+});
+
+test("an unremovable stale lock gives up by the deadline instead of spinning", () => {
+	const lock = `${file}.lock`;
+	mkdirSync(lock);
+	const old = (Date.now() - 20_000) / 1000;
+	utimesSync(lock, old, old);
+	const started = Date.now();
+	createUsageCache({ file, lockTimeoutMs: 50 }).set(usageCacheKey("codex", "a"), { data: reading(), at: 1 });
+	expect(Date.now() - started).toBeLessThan(1000);
+	expect(existsSync(file)).toBe(false);
+});
+
+test("reclaiming a stale lock never removes a lock a new owner took meanwhile", () => {
+	const lock = `${file}.lock`;
+	writeFileSync(lock, "new-owner");
+	expect(reclaimLock(lock, "dead-owner")).toBe(false);
+	expect(readFileSync(lock, "utf-8")).toBe("new-owner");
+	writeFileSync(lock, "dead-owner");
+	expect(reclaimLock(lock, "dead-owner")).toBe(true);
+	expect(existsSync(lock)).toBe(false);
+});
+
+test("an older reading never replaces a newer one written by another process", () => {
+	const key = usageCacheKey("codex", "a");
+	createUsageCache({ file }).set(key, { data: reading(20), at: 200 });
+	createUsageCache({ file }).set(key, { data: reading(10), at: 100 });
+	expect(createUsageCache({ file }).get(key).at).toBe(200);
+});
+
+test("entries already on disk are re-projected through the allowlist", () => {
+	const good = usageCacheKey("codex", "good");
+	const bad = usageCacheKey("codex", "bad");
+	writeFileSync(file, JSON.stringify({ version: USAGE_CACHE_VERSION, entries: {
+		[good]: { at: 1, data: { windows: [{ id: "w", label: "W", percentRemaining: 40 }, {}], extras: [], access_token: "fixture-token" } },
+		[bad]: { at: 1, data: { windows: [{}], extras: [] } },
+	} }));
+	const cache = createUsageCache({ file });
+	expect(cache.get(bad)).toBeUndefined();
+	const entry = cache.get(good);
+	expect(entry.data.windows.map(window => window.percentRemaining)).toEqual([40]);
+	expect(JSON.stringify(entry)).not.toContain("fixture-token");
+	cache.set(usageCacheKey("codex", "c"), { data: reading(), at: 2 });
+	expect(readFileSync(file, "utf-8")).not.toContain("fixture-token");
 });
