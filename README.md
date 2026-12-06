@@ -189,8 +189,8 @@ or 1 second when it sends none). If the limit persists, the account keeps its
 last good reading (up to 24 hours old) marked `▲ Rate limited; showing data from
 … ago`, followed by `; retrying in …` for Claude (whose cooldown retries then)
 or `; server asks to wait …` for the others when the server says. The account
-stays `ok` and carries `staleAt` (when that reading was taken) in `--json`. Other failures never fall back. Readings persist across one-shot
-runs in `~/.local/state/shuvquota/<provider>-usage.json` (or under
+stays `ok` and carries `staleAt` (when that reading was taken) in `--json`.
+Other failures never fall back. Readings persist across one-shot runs in `~/.local/state/shuvquota/<provider>-usage.json` (or under
 `$XDG_STATE_HOME`; mode `0600`). Only the normalized windows, extras, and plan
 are stored, keyed by a SHA-256 of the account identity, never a token, email,
 or account id; concurrent writers serialize through a sibling `.lock` file.
@@ -300,7 +300,8 @@ Cursor API keys are read from a T3 Code (shuv2code) state directory, set with
 keys and T3's `provider-env-*.bin` secret references are supported. Every Cursor
 instance with a key becomes an account under its T3 display name, whether or not
 it is enabled in T3; duplicate keys are fetched once, under the enabled instance's
-name. Cursor's API-key session carries no email, so these cards show none. `cq cursor`
+name. Cursor's API-key session carries no email, so each card's email comes from
+Cursor's account lookup (once per key per process); it is omitted if that fails. `cq cursor`
 shows quota and `cq cursor sources` lists the physical sources. These accounts
 are read-only: manage their keys and names in T3 Code, not `cq add` or `reauth`.
 They do not use an owned shuvquota credential store.

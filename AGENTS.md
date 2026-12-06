@@ -82,7 +82,8 @@ Other failures never fall back.
 
 Public projection is constructive: copy permitted fields, sanitize every display
 string, and always mask email. `toPublicSnapshot()` never accepts an email reveal
-option. Local JSON/terminal use `toDisplaySnapshot({…}, { showEmail })`; reveal
+option; it has no production caller now and is kept as the documented boundary for
+future consumers. Local JSON/terminal use `toDisplaySnapshot({…}, { showEmail })`; reveal
 only email, not paths, tokens, account IDs, or arbitrary raw fields. Source paths
 are exposed only by explicit `sources` output. The local web dashboard is retired;
 the web view is the Executor Quota app (quota.shuv.app), fed by `sq --json`, so
