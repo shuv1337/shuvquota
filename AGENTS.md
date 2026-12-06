@@ -49,9 +49,6 @@ validation evidence is in `docs/v2-validation.md`; model outcomes are in
 | Watch shell (cell canvas, sidebar, detail pane) | `lib/tui/{canvas,shell}.js` |
 | Watch state / terminal lifecycle and key parsing | `lib/tui/{app,terminal}.js` |
 | Watch account panel state (pure) | `lib/tui/manage.js` |
-| HTTP boundary / static serving | `lib/shuvquota-server.js` |
-| Dashboard quota history (best-effort JSONL samples, `/api/history`) | `lib/history-store.js` |
-| Dashboard | `web/` |
 
 The entry point has no barrel re-exports. Tests import the relevant `lib/` module
 directly. Put new tests under `test/`; fixtures contain no real credentials.
@@ -86,11 +83,10 @@ Other failures never fall back.
 Public projection is constructive: copy permitted fields, sanitize every display
 string, and always mask email. `toPublicSnapshot()` never accepts an email reveal
 option. Local JSON/terminal use `toDisplaySnapshot({…}, { showEmail })`; reveal
-only email, not paths, tokens, account IDs, or arbitrary raw fields. The dashboard
-server masks too, unless the operator opts in with `SHUVQUOTA_DASHBOARD_FULL_EMAILS=1`,
-which switches its loader to `toDisplaySnapshot({…}, { showEmail: true })`. Source paths
-are exposed only by explicit `sources` output. Preserve this boundary for injected
-server loaders and error responses as well as the default loader.
+only email, not paths, tokens, account IDs, or arbitrary raw fields. Source paths
+are exposed only by explicit `sources` output. The local web dashboard is retired;
+the web view is the Executor Quota app (quota.shuv.app), fed by `sq --json`, so
+keep that output's schema stable.
 
 `renderStatic` and `renderCompact` return arrays of lines. Layout is pure and
 bounded by terminal cell width, including CJK/combining/emoji sequences. Test
@@ -111,7 +107,8 @@ Check modal keys under both `bun` and `node` in a PTY.
 3. Add snapshot normalization without raw payloads or credential provenance.
 4. Test discovery, physical source duplicates, managed refresh serialization,
    external-file immutability, public privacy, and renderer integration.
-5. Update CLI/provider ordering, dashboard mapping, and user documentation together.
+5. Update CLI/provider ordering and user documentation together (and the Executor
+   Quota app's provider mapping in `executor-apps/apps/quota` if it changes).
 
 OAuth client secrets stay out of source. Antigravity uses
 `ANTIGRAVITY_CLIENT_ID` / `ANTIGRAVITY_CLIENT_SECRET` from the environment. See
@@ -130,4 +127,4 @@ OAuth client secrets stay out of source. Antigravity uses
   store code, or pass `home` explicitly.
 - `bun test`, `bun run preflight`, and `bun run release:pack` are release checks.
   The preflight clean-tree check can fail during work; report that separately from
-  code failures. `package.json` must continue publishing `lib/` and `web/`.
+  code failures. `package.json` must continue publishing `lib/`.

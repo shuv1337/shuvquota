@@ -23,21 +23,11 @@ const ROOT = join(__dirname, "..");
 const EXPECTED_NAME = "shuvquota";
 const REQUIRED_FILES = [
 	"shuvquota.js",
-	"shuvquota-server.js",
 	"lib/",
-	"web/",
 	"README.md",
 	"LICENSE",
 ];
-const REQUIRED_DISK_PATHS = [
-	...REQUIRED_FILES,
-	"web/index.html",
-	"web/app.js",
-	"web/styles.css",
-	"web/manifest.webmanifest",
-	"web/sw.js",
-	"web/icons/shuvquota.svg",
-];
+const REQUIRED_DISK_PATHS = [...REQUIRED_FILES];
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Check functions
