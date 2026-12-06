@@ -1,5 +1,9 @@
 # PLAN: shuvquota v2 — self-managed multi-account quota monitor with a responsive TUI
 
+> **Note (2026-12):** the local web dashboard and `shuvquota-server` described below
+> were retired in #9. The web view is now the Executor Quota app (quota.shuv.app),
+> fed by `sq --json`.
+
 ## Summary
 
 Turn shuvquota into a multi-provider quota monitor with a btop-style responsive

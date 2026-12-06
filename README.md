@@ -72,7 +72,7 @@ newly applied reset.
 
 The command never refreshes or writes credentials. If its access token has expired,
 run `cq codex quota <label>` to use the existing managed refresh flow, or
-`cq codex reauth <label>`, before retrying. Watch, quota scans, and the web dashboard
+`cq codex reauth <label>`, before retrying. Watch and quota scans
 remain read-only with respect to resets.
 
 This uses the internal ChatGPT `/backend-api/wham/rate-limit-reset-credits/consume`
@@ -189,9 +189,8 @@ or 1 second when it sends none). If the limit persists, the account keeps its
 last good reading (up to 24 hours old) marked `▲ Rate limited; showing data from
 … ago`, followed by `; retrying in …` for Claude (whose cooldown retries then)
 or `; server asks to wait …` for the others when the server says. The account
-stays `ok` and carries `staleAt` (when that reading was taken) in `--json` and
-the dashboard. Other failures never fall back. Readings persist across one-shot
-runs in `~/.local/state/shuvquota/<provider>-usage.json` (or under
+stays `ok` and carries `staleAt` (when that reading was taken) in `--json`.
+Other failures never fall back. Readings persist across one-shot runs in `~/.local/state/shuvquota/<provider>-usage.json` (or under
 `$XDG_STATE_HOME`; mode `0600`). Only the normalized windows, extras, and plan
 are stored, keyed by a SHA-256 of the account identity, never a token, email,
 or account id; concurrent writers serialize through a sibling `.lock` file.
@@ -258,65 +257,12 @@ an ordered `providers` array. Accounts contain labels, optional email/plan,
 are `id`, `label`, `percentRemaining`, `resetsAt`, and optional `detail`.
 Quota snapshots do not contain raw provider responses, tokens, or source paths.
 
-## Web dashboard / PWA
+## Web dashboard
 
-```sh
-shuvquota-server
-# development
-bun run app
-```
-
-The dashboard defaults to `http://127.0.0.1:4789`. It uses the same in-process
-quota loader as the CLI, with a public-data projection, a short cache, and
-single-flight requests. The host allowlist, security headers, and static-file
-path restrictions remain enabled. `/api/health` and `/api/quota` use schema v2.
-
-Account emails are masked (`j***@example.com`) by default. If the dashboard is
-only reachable by you, set `SHUVQUOTA_DASHBOARD_FULL_EMAILS=1` to send full
-addresses instead; nothing else in the projection changes. Cursor seats get
-their email from the account behind each API key, looked up once per server run.
-
-The dashboard uses the S2Code Dark palette. Open it once with `?theme=classic` for
-the previous palette (remembered in that browser); `?theme=s2-dark` switches back.
-
-### Quota history
-
-The server keeps a small on-disk history so the dashboard can draw trends that
-survive a reload. `GET /api/history` (HEAD works too) returns:
-
-```json
-{
-  "schemaVersion": 1,
-  "generatedAt": "2026-03-10T12:00:00.000Z",
-  "retentionMs": 691200000,
-  "sampleIntervalMs": 900000,
-  "samples": [
-    { "at": "2026-03-10T11:45:00.000Z", "accounts": { "codex/main": { "5h": 80, "weekly": 61.5 } } }
-  ]
-}
-```
-
-`samples` are oldest first. Account keys are `<provider id>/<account label>`;
-values are `percentRemaining` per window id, rounded to one decimal. Only
-those fields are stored: no email, plan, error text, extras, or paths. Accounts
-that are not `ok`, or that are showing stale data with an `error`, are skipped.
-
-- **Sampling only happens while the dashboard is being viewed.** A sample is a
-  side effect of a successful `/api/quota` response; there is no background timer,
-  because provider usage endpoints rate-limit. History therefore has gaps while
-  the dashboard is closed.
-- **At most one sample every 15 minutes**, judged by the snapshot's `generatedAt`.
-- **Samples are kept for 8 days.** Expired samples are dropped on load and as new
-  ones arrive; the file is rewritten atomically once 96 expired or malformed lines
-  have accumulated, so it stays bounded.
-- **Storage** is JSON Lines at `$XDG_STATE_HOME/shuvquota/history.jsonl`, falling
-  back to `~/.local/state/shuvquota/history.jsonl` (directory `0700`, file `0600`).
-  Set `SHUVQUOTA_HISTORY_FILE` to use another path.
-- History is best-effort. An unreadable, unwritable, or corrupt history file never
-  affects quota responses, and malformed lines are skipped. Delete the file to reset.
-
-Without a history store (any server created without the `history` option) nothing
-is recorded and `/api/history` returns `samples: []`.
+The local web dashboard and `shuvquota-server` have been retired. The web view
+is now [quota.shuv.app](https://quota.shuv.app), the Executor Quota app
+(`executor-apps/apps/quota`), fed by a publisher that runs `sq --json`. Keep the
+`--json` schema above stable for it.
 
 ## Migrating from v1
 
@@ -344,7 +290,7 @@ bun run release:pack
 ```
 
 Tests use fixture credentials and mocked HTTP calls. `lib/` contains the provider
-adapters, owned credential store, snapshot pipeline, CLI, server, and terminal UI;
+adapters, owned credential store, snapshot pipeline, CLI, and terminal UI;
 tests import modules directly. No runtime dependencies are required.
 
 ### Cursor accounts from T3 Code
@@ -354,7 +300,8 @@ Cursor API keys are read from a T3 Code (shuv2code) state directory, set with
 keys and T3's `provider-env-*.bin` secret references are supported. Every Cursor
 instance with a key becomes an account under its T3 display name, whether or not
 it is enabled in T3; duplicate keys are fetched once, under the enabled instance's
-name. Cursor's API-key session carries no email, so these cards show none. `cq cursor`
+name. Cursor's API-key session carries no email, so each card's email comes from
+Cursor's account lookup (once per key per process); it is omitted if that fails. `cq cursor`
 shows quota and `cq cursor sources` lists the physical sources. These accounts
 are read-only: manage their keys and names in T3 Code, not `cq add` or `reauth`.
 They do not use an owned shuvquota credential store.
@@ -372,10 +319,9 @@ reread its credential database; Shuvcode handles refresh of its own logins.
 Shuvcode refreshes only the login it is using, so enroll any other account with
 `cq claude add <label>`: shuvquota refreshes that login itself, and an expired
 Shuvcode copy with the same account email is hidden. `cq claude sources` still
-lists all physical sources. Remove the setting to restore automatic discovery;
-restart the dashboard service after changing it.
+lists all physical sources. Remove the setting to restore automatic discovery.
 
-`SHUVQUOTA_DISABLED_PROVIDERS=grok` hides a provider from default CLI/dashboard
+`SHUVQUOTA_DISABLED_PROVIDERS=grok` hides a provider from default CLI
 scans without deleting its credentials. Explicit commands such as `cq grok`
 remain available. Multiple provider IDs may be separated by commas.
 

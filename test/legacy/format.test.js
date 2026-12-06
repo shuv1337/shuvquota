@@ -193,9 +193,10 @@ describe("package.json metadata", () => {
 		expect(pkg.files).toContain("shuvquota.js");
 	});
 
-	test("files array includes the shuvquota PWA", () => {
-		expect(pkg.files).toContain("shuvquota-server.js");
-		expect(pkg.files).toContain("web/");
+	test("files array no longer ships the retired local web dashboard", () => {
+		expect(pkg.files).not.toContain("shuvquota-server.js");
+		expect(pkg.files).not.toContain("web/");
+		expect(pkg.files).toContain("lib/");
 	});
 
 	test("files array includes 'README.md'", () => {
@@ -217,9 +218,8 @@ describe("package.json metadata", () => {
 		expect(pkg.bin["sq"]).toBe("./shuvquota.js");
 	});
 
-	test("bin includes 'shuvquota-server' app command", () => {
-		expect(pkg.bin).toHaveProperty("shuvquota-server");
-		expect(pkg.bin["shuvquota-server"]).toBe("./shuvquota-server.js");
+	test("bin no longer includes the retired 'shuvquota-server' command", () => {
+		expect(pkg.bin).not.toHaveProperty("shuvquota-server");
 	});
 
 	test("has repository field", () => {
@@ -288,8 +288,7 @@ describe("preflight checks", () => {
 		const result = checkRequiredFiles({ files: ["README.md"] });
 		expect(result.pass).toBe(false);
 		expect(result.message).toContain("shuvquota.js");
-		expect(result.message).toContain("shuvquota-server.js");
-		expect(result.message).toContain("web/");
+		expect(result.message).toContain("lib/");
 		expect(result.message).toContain("LICENSE");
 	});
 

@@ -13,21 +13,17 @@
   },
   "files": [
     "shuvquota.js",
-    "shuvquota-server.js",
     "lib/",
-    "web/",
     "README.md",
     "LICENSE"
   ],
   "bin": {
     "cq": "./shuvquota.js",
     "sq": "./shuvquota.js",
-    "shuvquota": "./shuvquota.js",
-    "shuvquota-server": "./shuvquota-server.js"
+    "shuvquota": "./shuvquota.js"
   },
   "scripts": {
     "start": "node shuvquota.js",
-    "app": "node shuvquota-server.js",
     "test": "bun test",
     "preflight": "node scripts/preflight.js",
     "release:patch": "bun pm version patch",
