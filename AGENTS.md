@@ -78,7 +78,16 @@ identity is the verified account id/email or else the credential itself. A
 later 429 is answered with that reading (≤24h) as
 `{ cached, notice, staleAt, rateLimitError }`; every normalizer renders it via
 `normalizeCachedAccount` (status stays `ok`, `staleAt` copied onto the account).
-Other failures never fall back.
+Replay is evaluated against now: a window whose `resetsAt` has passed gets null
+percentages and `resetsAt` plus detail "Reset since last reading"; expired
+Claude grant extras are dropped and the total recounted; a Codex
+`banked-expires` that has passed drops it and `banked-resets`. A success whose
+optional sub-call failed lists the extra ids it lacks in `partialExtras`
+(Codex: from its usage summary count, so a count of 0 never gets an expiry);
+the stored reading keeps the previous values for those ids only, recording
+each one's observation time in the entry's `carried` map. A carried value
+older than 24h is neither carried again nor replayed. Other failures never
+fall back.
 
 Public projection is constructive: copy permitted fields, sanitize every display
 string, and always mask email. `toPublicSnapshot()` never accepts an email reveal

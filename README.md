@@ -190,6 +190,11 @@ last good reading (up to 24 hours old) marked `▲ Rate limited; showing data fr
 … ago`, followed by `; retrying in …` for Claude (whose cooldown retries then)
 or `; server asks to wait …` for the others when the server says. The account
 stays `ok` and carries `staleAt` (when that reading was taken) in `--json`.
+A window that has reset since that reading shows `--%` with "Reset since last
+reading" (`--% left (Reset since last reading)` in `--compact`;
+`percentRemaining`/`percentUsed`/`resetsAt` are `null` in `--json`). Claude
+reset grants that have expired since are no longer counted, and a Codex
+banked-reset count whose next expiry has passed is no longer shown.
 Other failures never fall back. Readings persist across one-shot runs in `~/.local/state/shuvquota/<provider>-usage.json` (or under
 `$XDG_STATE_HOME`; mode `0600`). Only the normalized windows, extras, and plan
 are stored, keyed by a SHA-256 of the account identity, never a token, email,
