@@ -378,6 +378,21 @@ test("static output shows the detail of a window with no reset time", () => {
 	}
 });
 
+test("static output shows the detail when every window reset since the reading", () => {
+	const account = normalizeCachedAccount({ label: "work" }, { cached: { windows: [
+		window("session", 10, iso(NOW - HOUR)), window("weekly", 40, iso(NOW - MINUTE)),
+	] }, notice: "Rate limited; showing data from 2h ago", staleAt: iso(NOW - 2 * HOUR) }, new Date(NOW));
+	const snapshot = { schemaVersion: 2, providers: [{ id: "codex", name: "Codex", accounts: [account] }] };
+	for (const cols of [60, 100]) {
+		const lines = renderStatic(snapshot, { cols, now: new Date(NOW), color: false }).map(stripAnsi);
+		for (const id of ["session", "weekly"]) {
+			const line = lines.find(text => text.includes(id));
+			expect(line).toContain("--%");
+			expect(line).toContain("Reset since");
+		}
+	}
+});
+
 test("normalizeCachedAccount still accepts options as its third argument", () => {
 	const result = { cached: { windows: [window("weekly", 40, iso(Date.now() + DAY))] }, notice: "Rate limited; showing data from 1m ago" };
 	expect(normalizeCachedAccount({}, result, { index: 2 }).label).toBe("Account 3");
