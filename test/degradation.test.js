@@ -176,6 +176,16 @@ describe("a partial success keeps the cached extras it could not supply", () => 
 		expect(banked(await read(NOW, null, failed))).toEqual([]);
 	});
 
+	test("a passed expiry still invalidates its count after the expiry itself aged past 24h", async () => {
+		// Astra's repro: full reading 25h ago, positive summary 4h ago, expiry 2h ago.
+		await read(NOW - 25 * HOUR, usage(2), () => detailed(2, iso(NOW - 2 * HOUR)));
+		await read(NOW - 4 * HOUR, usage(2, 30), failed);
+		expect(banked(await read(NOW - 90 * MINUTE, null, failed))).toEqual([]);
+		expect(banked(await read(NOW, null, failed))).toEqual([]);
+		await read(NOW + HOUR, usage(null, 40), failed);
+		expect(banked(await read(NOW + 2 * HOUR, null, failed))).toEqual([]);
+	});
+
 	test("the wrapper carries per id and never hands the marker to the normalizer", () => {
 		const cache = new Map();
 		const key = usageCacheKey("codex", "acct-1");
