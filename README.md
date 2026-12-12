@@ -47,9 +47,9 @@ Claude accounts with banked **Limit resets** show the total and groups (New-mode
 weekly, Other, etc.) with their expiry dates in the detail pane and `--compact`.
 `--json` includes each group's `reset: { type, count, expiresAt }` metadata in
 account extras, with optional `startsAt` for future grants; timestamps are ISO
-instants, formatted in Pacific time (the renderer's display time zone). Unsupported plans or failed optional reads show nothing. This is
-read-only: shuvquota never applies, claims, or redeems a Claude reset. See
-[the data-source notes](docs/claude-limit-resets.md).
+instants, formatted in Pacific time (the renderer's display time zone). Unsupported plans or failed optional reads show nothing. Quota and
+watch views are read-only: only the explicit `cq claude reset` command below
+claims a Claude reset. See [the data-source notes](docs/claude-limit-resets.md).
 
 ### Use a Codex banked reset
 
@@ -78,6 +78,51 @@ remain read-only with respect to resets.
 This uses the internal ChatGPT `/backend-api/wham/rate-limit-reset-credits/consume`
 endpoint, verified against [OpenAI's Codex implementation](https://github.com/openai/codex/blob/336b19ab26e0d4e36b16d8a21d668632cd800207/codex-rs/backend-client/src/client/rate_limit_resets.rs).
 It is not a stable public API; integration tests use fixtures, not live redemption.
+
+### Claim a Claude limit reset
+
+```sh
+cq claude reset work --dry-run                 # show what would be claimed; sends nothing
+cq claude reset work --type weekly
+cq claude reset work --grant-id <id> --request-id <id>   # retry an uncertain claim
+```
+
+This explicit command **claims one held limit reset immediately**, without an
+additional prompt, for an exact, independently enrolled managed Claude label;
+external/harness accounts are refused. It first reads the current grants. Without
+`--grant-id` it picks the usable grant that expires soonest (preferring Claude's
+own "next" grant on a tie), optionally limited by `--type`: `weekly`, `session`
+(5-hour), `full`, or `fable` (new-model/Fable resets that give back weekly usage).
+Spent, paused, expired, not-yet-started, and not-usable-now grants are skipped.
+If none qualifies, nothing is sent: the command explains why (for example
+“usable once you reach the limit it refills”, an ineligibility reason, or a
+cooldown) and exits 1. A grant may be usable only at the limit it clears; Claude
+then answers `not_limited` and nothing is redeemed.
+
+`--dry-run` does everything except the claim (it reads status and the account
+profile) and prints the chosen grant — kind, resets left, expiry in Pacific time,
+whether it is usable now and whether it needs the limit — exiting 0 only if a claim
+would be sent. `--json` prints `{ provider, dryRun, wouldClaim, grant, blocked }`;
+`grant` never includes its ID.
+
+For a real claim, the request ID and grant ID are printed to stderr before the single
+POST. There are no automatic retries. Results: `reset` (cleared limits, resets left)
+and `already_used` exit 0; `not_limited`, `cooldown`, `ineligible`, and
+`unavailable` mean nothing was redeemed and exit 1. HTTP 401/403 and 429 exit 1. A
+timeout, network error, other HTTP error, malformed or unknown response is
+**uncertain** and exits 3: check `cq claude quota <label>`, then retry only with the
+printed `--grant-id` and `--request-id` (the request ID is Claude's idempotency
+key; a fresh one could claim another reset). With both IDs, the command skips local
+usability checks and proceeds even if the status read is rate limited. `--json`
+reports `{ provider, result, reason, resetsLeft, cleared, weeklyResetsAt,
+grant: { kind, expiresAt }, requestId }` and never includes tokens, emails, or
+account/organization IDs.
+
+The command never refreshes or writes credentials. If the access token has expired,
+run `cq claude quota <label>` (managed refresh) or `cq claude reauth <label>` first.
+The protocol is the one Claude Code uses internally (see
+[the data-source notes](docs/claude-limit-resets.md)); it is not a stable public API,
+and no live claim was sent during development.
 
 ### Watch controls
 

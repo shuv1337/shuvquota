@@ -1,4 +1,4 @@
-# Claude limit resets: read-only source evidence
+# Claude limit resets: source evidence and the claim command
 
 ## Source
 
@@ -54,12 +54,55 @@ it has been spent. Missing expiry remains unknown rather than inventing a date.
 Groups preserve distinct expiry dates even when their types match.
 
 **Read-only proof:** the installed client separates this GET status read from
-its redemption function, which uses a POST to
-`/api/organizations/{organization}/reset_rate_limits` with a program, grant
-identifier, and request identifier. That route was **never called** during this
-work, and no redemption function or action is implemented in shuvquota.
-All live probes used GET; the final live CLI check rejected any non-GET fetch.
-No external credential was refreshed or written.
+its redemption function (below). Quota scans, watch, and the status enrichment
+only ever GET. No external credential was refreshed or written.
+
+## Claim protocol (`cq claude reset`)
+
+Extracted from Claude Code **2.1.337**'s embedded source, where the program is
+called `cedar_ember`. **No claim was sent live during development**; every test
+uses an injected fetch, and any smoke check used an isolated `HOME` with a fetch
+guard that throws on non-GET.
+
+- Status: the GET above. Each grant has `id` (`/^[a-z0-9_-]{1,40}$/`), `label`,
+  `resets_total`, `resets_left`, `starts_at`, `ends_at`, `clears`, `paused`,
+  `usable_now`, `use_requires_limit` (default true), `percent_used`, `blocking`,
+  `type` (`session`/`weekly`/`full`), `gives_back_weekly`, and
+  `unavailable_reason`. The block also has `eligible`, `ineligible_reason`,
+  `at_limit`, `exhausted`, `next_grant_id`, `weekly_resets_at`, `cooldown_until`.
+- Organization: `organization.uuid` from `GET /api/oauth/profile`
+  (`fetchClaudeOrganizationUuid` in `lib/claude-profile.js`). It is only a path
+  component and is never printed.
+- Claim: `POST /api/organizations/{organizationUuid}/reset_rate_limits` with
+  `{ program: "cedar_ember", grant_id, request_id }`, the same OAuth bearer,
+  `anthropic-version`, `anthropic-beta`, compatibility User-Agent, and
+  `Content-Type: application/json`. `request_id` (`/^[A-Za-z0-9_-]{1,64}$/`) is
+  the idempotency key: Claude Code makes a fresh random ID per claim and reuses
+  it when retrying an unsettled claim of the same grant. Timeout: 25 seconds.
+- Response: `{ result, reason, resets_left, cleared, weekly_resets_at }`, with
+  `result` one of `reset`, `already_used`, `not_limited`, `cooldown`,
+  `ineligible`, `unavailable`. `reason` is checked against a fixed allowlist
+  (`config_off`, `tier`, `seat`, `mobile`, `surface`, `cli_version`, `no_grant`,
+  `tenure`, `other_experiment`, `unavailable`, `unknown`, `paused`, `expired`,
+  `unknown_grant`, `not_next_grant`, `grant_id_required`, `not_limited`,
+  `already_used`, `cooldown`, `stamp_indeterminate`, `reset_unconfirmed`);
+  anything else is shown as `unknown`. Cleared limit names must match
+  `/^[a-z0-9_]{1,40}$/`. Raw bodies are never echoed.
+
+**Early use caveat:** Claude Code offers a claim “anytime” for a grant with
+`usable_now: true` whose `ends_at` is in the future. When `use_requires_limit` is
+true the grant is typically usable only once you are at the limit it clears;
+otherwise the server answers `not_limited` (nothing redeemed). A grant with
+`usable_now: false` and `use_requires_limit` is reported as “usable once you reach
+the limit it refills” and is never sent. The server may also insist on its
+`next_grant_id` (`not_next_grant`).
+
+Outcome handling (`lib/claude-resets.js`): `reset`/`already_used` exit 0;
+`not_limited`/`cooldown`/`ineligible`/`unavailable` exit 1 (nothing redeemed);
+status/profile failures exit 1 before anything is sent; 401/403/429 on the claim
+exit 1; any other HTTP status, timeout, transport error, non-JSON, or unknown
+result is uncertain and exits 3 with the grant and request IDs to reuse. There is
+exactly one POST per invocation.
 
 ## Implementation
 
@@ -84,6 +127,10 @@ No external credential was refreshed or written.
   clock, and zone; the TUI uses short dates to fit the detail pane.
 - Credential ownership and refresh policy are unchanged. Both the v2 provider
   and the legacy read-only account helper use enrichment.
+- `lib/claude-resets.js`: the explicit claim command. Selection is pure
+  (`selectClaudeGrant`, reusing `classifyClaudeGrant`); only exact independently
+  enrolled managed labels with an unexpired access token are accepted, and the
+  command never refreshes.
 
 ## Validation
 

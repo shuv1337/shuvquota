@@ -12,7 +12,8 @@ try { invoked = realpathSync(invoked); } catch { /* Imported or missing argv[1].
 if (invoked && import.meta.url === pathToFileURL(invoked).href) {
 	try {
 		const { runCli } = await import("./lib/cli.js");
-		await runCli();
+		const exitCode = await runCli();
+		if (exitCode) process.exitCode = exitCode;
 	} catch (error) {
 		console.error(error.message);
 		process.exitCode = error.exitCode ?? 1;
