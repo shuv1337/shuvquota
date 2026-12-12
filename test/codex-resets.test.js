@@ -84,7 +84,9 @@ describe("reset CLI", () => {
 	test("requires an explicit Codex label and scopes reset flags", () => {
 		expect(parseArgs(["codex", "reset", "work", "--credit-id=c1", "--request-id", "r1"]))
 			.toMatchObject({ command: "reset", args: ["work"], options: { creditId: "c1", requestId: "r1" } });
-		for (const args of [["codex", "reset"], ["claude", "reset", "work"], ["reset", "work"],
+		for (const args of [["codex", "reset"], ["grok", "reset", "work"], ["reset", "work"],
+			["codex", "reset", "work", "--dry-run"], ["codex", "reset", "work", "--type=weekly"],
+			["codex", "reset", "work", "--grant-id=g1"],
 			["codex", "reset", "work", "-w"], ["quota", "--credit-id=c1"],
 			["codex", "reset", "work", "--request-id="], ["codex", "reset", "work", "--credit-id"],
 			["codex", "reset", "work", "--request-id=bad\nvalue"]]) {

@@ -38,6 +38,7 @@ validation evidence is in `docs/v2-validation.md`; model outcomes are in
 | Command parsing/routing | `lib/cli.js` |
 | Owned account CRUD/persistence | `lib/credential-store.js` |
 | Account operations shared by CLI and TUI | `lib/accounts.js` |
+| Explicit reset claims (never called by scans) | `lib/codex-resets.js`, `lib/claude-resets.js` |
 | Provider registry/adapters | `lib/providers/` |
 | Independent enrollment | `lib/provider-oauth.js`, existing OAuth helpers |
 | Read-only discovery / raw provider HTTP | `lib/*-accounts.js`, `lib/*-usage.js`, `lib/*-tokens.js` |

@@ -47,9 +47,9 @@ Claude accounts with banked **Limit resets** show the total and groups (New-mode
 weekly, Other, etc.) with their expiry dates in the detail pane and `--compact`.
 `--json` includes each group's `reset: { type, count, expiresAt }` metadata in
 account extras, with optional `startsAt` for future grants; timestamps are ISO
-instants, formatted in Pacific time (the renderer's display time zone). Unsupported plans or failed optional reads show nothing. This is
-read-only: shuvquota never applies, claims, or redeems a Claude reset. See
-[the data-source notes](docs/claude-limit-resets.md).
+instants, formatted in Pacific time (the renderer's display time zone). Unsupported plans or failed optional reads show nothing. Quota and
+watch views are read-only: only the explicit `cq claude reset` command below
+claims a Claude reset. See [the data-source notes](docs/claude-limit-resets.md).
 
 ### Use a Codex banked reset
 
@@ -78,6 +78,66 @@ remain read-only with respect to resets.
 This uses the internal ChatGPT `/backend-api/wham/rate-limit-reset-credits/consume`
 endpoint, verified against [OpenAI's Codex implementation](https://github.com/openai/codex/blob/336b19ab26e0d4e36b16d8a21d668632cd800207/codex-rs/backend-client/src/client/rate_limit_resets.rs).
 It is not a stable public API; integration tests use fixtures, not live redemption.
+
+### Claim a Claude limit reset
+
+```sh
+cq claude reset work --dry-run                 # show what would be claimed; sends nothing
+cq claude reset work --type weekly
+cq claude reset work --retry --grant-id <id> --request-id <id>   # settle an uncertain claim
+```
+
+This explicit command **claims one held limit reset immediately**, without an
+additional prompt, for an exact, independently enrolled managed Claude label;
+external/harness accounts are refused. It first reads the current grants. Without
+`--grant-id` it picks the usable grant that expires soonest (preferring Claude's
+own "next" grant on a tie), optionally limited by `--type`: `weekly`, `session`
+(5-hour), `full`, or `fable` (new-model/Fable resets that give back weekly usage).
+`--grant-id` only pins which grant; every check still applies. Ineligible
+accounts, cooldowns, and spent, paused, expired, not-yet-started, or
+not-usable-now grants are never sent: the command explains why (for example
+“usable once you reach a limit it refills” or “can't be used while you're at your
+5-hour limit”) and exits 1. If the status read fails (rate limit, server error,
+rejected token), nothing is sent and it exits 1. A grant may be usable only at the
+limit it clears; Claude then answers `not_limited` and nothing is redeemed.
+
+`--dry-run` does everything except the claim (it reads status and the account
+profile) and prints the chosen grant — kind, resets left, expiry in Pacific time,
+whether it is usable now and whether it needs the limit — exiting 0 only if a claim
+would be sent. `--json` prints `{ provider, dryRun, wouldClaim, grant, blocked }`.
+A real run that sends nothing prints
+`{ provider, result: "not_sent", grant, blocked }` with `blocked: { code, … }`.
+`grant` never includes its ID.
+
+For a real claim, the request ID and grant ID are printed to stderr before the single
+POST. There are no automatic retries. Flag values are required: a value flag
+followed by another flag (`--request-id --dry-run`) is a usage error.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | `reset` (cleared limits, resets left) or `already_used`, without an unconfirmed reason |
+| 1 | Nothing redeemed: `not_limited`, `cooldown`, `ineligible`, no qualifying grant, a failed status/profile read before sending, or HTTP 401/403 on the claim |
+| 2 | Usage error (missing flag values, malformed IDs, bad flag combinations); nothing is sent |
+| 3 | **Uncertain**: result `unavailable` (any reason), an unconfirmed reason (`stamp_indeterminate`, `reset_unconfirmed`), HTTP 429, other HTTP errors or redirects, timeouts, network errors, malformed or unknown responses |
+
+After exit 3, check `cq claude quota <label>`, then run the printed
+`cq claude reset <label> --retry --grant-id <id> --request-id <id>`; never generate
+a new ID (the request ID is Claude's idempotency key; a fresh one could claim
+another reset). `--retry` requires both IDs, cannot be combined with `--dry-run` or
+`--type`, and resends exactly the same request regardless of current usability,
+since a spent grant is expected after an unconfirmed success. If Claude no longer
+lists the grant, it says so and still resends (Claude answers safely, e.g.
+`already_used`). If a retry cannot be sent or settled, it exits 3 again.
+`--json` reports `{ provider, result, reason, resetsLeft, cleared, weeklyResetsAt,
+grant: { kind, expiresAt }, requestId }` (plus `uncertain: true` for exit 3, with
+the retry command on stderr) and never includes tokens, emails, or
+account/organization IDs. `cleared` lists only limit names Claude Code recognizes.
+
+The command never refreshes or writes credentials. If the access token has expired,
+run `cq claude quota <label>` (managed refresh) or `cq claude reauth <label>` first.
+The protocol is the one Claude Code uses internally (see
+[the data-source notes](docs/claude-limit-resets.md)); it is not a stable public API,
+and no live claim was sent during development.
 
 ### Watch controls
 
@@ -279,7 +339,8 @@ The v1 command surface remains available through **`npx shuvquota@1 …`**. The 
 `v1.1.25-final` tag preserves the pre-migration source.
 
 `--local`, `--native`, `--no-factory`, `--billing-day`, `--oauth`, `--manual`,
-`--dry-run`, `--no-browser`, `--base-url`, and `--token` are removed. Use the unified
+`--no-browser`, `--base-url`, and `--token` are removed, as is `--dry-run`
+everywhere except `cq claude reset`. Use the unified
 ownership policy and environment configuration described above. Pre-v2 rows in
 the managed stores are ignored; add those accounts again.
 
