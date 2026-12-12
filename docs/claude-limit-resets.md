@@ -85,24 +85,42 @@ guard that throws on non-GET.
   (`config_off`, `tier`, `seat`, `mobile`, `surface`, `cli_version`, `no_grant`,
   `tenure`, `other_experiment`, `unavailable`, `unknown`, `paused`, `expired`,
   `unknown_grant`, `not_next_grant`, `grant_id_required`, `not_limited`,
-  `already_used`, `cooldown`, `stamp_indeterminate`, `reset_unconfirmed`);
-  anything else is shown as `unknown`. Cleared limit names must match
-  `/^[a-z0-9_]{1,40}$/`. Raw bodies are never echoed.
+  `already_used`, `cooldown`, `stamp_indeterminate`, `reset_unconfirmed`,
+  `needs_limit`); anything else is shown as `unknown`. `cleared` keeps only the
+  limit names Claude Code recognizes (`five_hour`, `seven_day`,
+  `seven_day_overage_included`, `seven_day_opus`, `seven_day_sonnet`,
+  `seven_day_cowork`, `seven_day_omelette`, `seven_day_oauth_apps`), shown with
+  readable names. Raw bodies are never echoed.
+- A grant's `unavailable_reason` is checked against Claude Code's own list and
+  worded as it words them: `cooldown`, `blocked_five_hour` / `blocked_seven_day` /
+  `blocked_opus` / `blocked_sonnet` (“can't be used while you're at your … limit”),
+  `blocked_other` (“… another limit it doesn't refill”), `cannot_clear`
+  (“doesn't refill the limit you've reached”), `needs_limit` (“usable once you
+  reach a limit it refills”), and `unavailable`. Others show as unknown.
 
 **Early use caveat:** Claude Code offers a claim “anytime” for a grant with
 `usable_now: true` whose `ends_at` is in the future. When `use_requires_limit` is
 true the grant is typically usable only once you are at the limit it clears;
 otherwise the server answers `not_limited` (nothing redeemed). A grant with
 `usable_now: false` and `use_requires_limit` is reported as “usable once you reach
-the limit it refills” and is never sent. The server may also insist on its
+a limit it refills” and is never sent. The server may also insist on its
 `next_grant_id` (`not_next_grant`).
 
+**Unsettled results:** Claude Code treats `result: "unavailable"` as unsettled (it
+keeps the request ID and applies `cleared`), and `stamp_indeterminate` /
+`reset_unconfirmed` mean unconfirmed. shuvquota reports these, HTTP 429 on the
+claim, other HTTP errors, refused redirects (the POST uses `redirect: "error"`),
+timeouts and malformed responses as **uncertain** (exit 3) and prints the
+`--retry --grant-id <id> --request-id <id>` command. `--retry` resends exactly
+that request, skipping usability checks (a spent grant is expected after an
+unconfirmed success), and still sends if the grant is no longer listed.
+
 Outcome handling (`lib/claude-resets.js`): `reset`/`already_used` exit 0;
-`not_limited`/`cooldown`/`ineligible`/`unavailable` exit 1 (nothing redeemed);
-status/profile failures exit 1 before anything is sent; 401/403/429 on the claim
-exit 1; any other HTTP status, timeout, transport error, non-JSON, or unknown
-result is uncertain and exits 3 with the grant and request IDs to reuse. There is
-exactly one POST per invocation.
+`not_limited`/`cooldown`/`ineligible` exit 1 (nothing redeemed); status/profile
+failures exit 1 before anything is sent (3 under `--retry`, because the earlier
+attempt stays unresolved); 401/403 on the claim exit 1 (3 under `--retry`); usage
+errors exit 2. There is exactly one POST per invocation, and none without passing
+every local check unless `--retry` is given.
 
 ## Implementation
 
@@ -128,7 +146,8 @@ exactly one POST per invocation.
 - Credential ownership and refresh policy are unchanged. Both the v2 provider
   and the legacy read-only account helper use enrichment.
 - `lib/claude-resets.js`: the explicit claim command. Selection is pure
-  (`selectClaudeGrant`, reusing `classifyClaudeGrant`); only exact independently
+  (`selectClaudeGrant`, reusing `classifyClaudeGrant`); malformed grant dates
+  count as not usable (unknown), never as expired; only exact independently
   enrolled managed labels with an unexpired access token are accepted, and the
   command never refreshes.
 

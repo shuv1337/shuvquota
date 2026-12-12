@@ -84,7 +84,7 @@ It is not a stable public API; integration tests use fixtures, not live redempti
 ```sh
 cq claude reset work --dry-run                 # show what would be claimed; sends nothing
 cq claude reset work --type weekly
-cq claude reset work --grant-id <id> --request-id <id>   # retry an uncertain claim
+cq claude reset work --retry --grant-id <id> --request-id <id>   # settle an uncertain claim
 ```
 
 This explicit command **claims one held limit reset immediately**, without an
@@ -93,30 +93,45 @@ external/harness accounts are refused. It first reads the current grants. Withou
 `--grant-id` it picks the usable grant that expires soonest (preferring Claude's
 own "next" grant on a tie), optionally limited by `--type`: `weekly`, `session`
 (5-hour), `full`, or `fable` (new-model/Fable resets that give back weekly usage).
-Spent, paused, expired, not-yet-started, and not-usable-now grants are skipped.
-If none qualifies, nothing is sent: the command explains why (for example
-“usable once you reach the limit it refills”, an ineligibility reason, or a
-cooldown) and exits 1. A grant may be usable only at the limit it clears; Claude
-then answers `not_limited` and nothing is redeemed.
+`--grant-id` only pins which grant; every check still applies. Ineligible
+accounts, cooldowns, and spent, paused, expired, not-yet-started, or
+not-usable-now grants are never sent: the command explains why (for example
+“usable once you reach a limit it refills” or “can't be used while you're at your
+5-hour limit”) and exits 1. If the status read fails (rate limit, server error,
+rejected token), nothing is sent and it exits 1. A grant may be usable only at the
+limit it clears; Claude then answers `not_limited` and nothing is redeemed.
 
 `--dry-run` does everything except the claim (it reads status and the account
 profile) and prints the chosen grant — kind, resets left, expiry in Pacific time,
 whether it is usable now and whether it needs the limit — exiting 0 only if a claim
-would be sent. `--json` prints `{ provider, dryRun, wouldClaim, grant, blocked }`;
+would be sent. `--json` prints `{ provider, dryRun, wouldClaim, grant, blocked }`.
+A real run that sends nothing prints
+`{ provider, result: "not_sent", grant, blocked }` with `blocked: { code, … }`.
 `grant` never includes its ID.
 
 For a real claim, the request ID and grant ID are printed to stderr before the single
-POST. There are no automatic retries. Results: `reset` (cleared limits, resets left)
-and `already_used` exit 0; `not_limited`, `cooldown`, `ineligible`, and
-`unavailable` mean nothing was redeemed and exit 1. HTTP 401/403 and 429 exit 1. A
-timeout, network error, other HTTP error, malformed or unknown response is
-**uncertain** and exits 3: check `cq claude quota <label>`, then retry only with the
-printed `--grant-id` and `--request-id` (the request ID is Claude's idempotency
-key; a fresh one could claim another reset). With both IDs, the command skips local
-usability checks and proceeds even if the status read is rate limited. `--json`
-reports `{ provider, result, reason, resetsLeft, cleared, weeklyResetsAt,
-grant: { kind, expiresAt }, requestId }` and never includes tokens, emails, or
-account/organization IDs.
+POST. There are no automatic retries. Flag values are required: a value flag
+followed by another flag (`--request-id --dry-run`) is a usage error.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | `reset` (cleared limits, resets left) or `already_used` |
+| 1 | Nothing redeemed: `not_limited`, `cooldown`, `ineligible`, no qualifying grant, a failed status/profile read before sending, or HTTP 401/403 on the claim |
+| 2 | Usage error (missing flag values, malformed IDs, bad flag combinations); nothing is sent |
+| 3 | **Uncertain**: result `unavailable` (any reason), an unconfirmed reason (`stamp_indeterminate`, `reset_unconfirmed`), HTTP 429, other HTTP errors or redirects, timeouts, network errors, malformed or unknown responses |
+
+After exit 3, check `cq claude quota <label>`, then run the printed
+`cq claude reset <label> --retry --grant-id <id> --request-id <id>`; never generate
+a new ID (the request ID is Claude's idempotency key; a fresh one could claim
+another reset). `--retry` requires both IDs, cannot be combined with `--dry-run` or
+`--type`, and resends exactly the same request regardless of current usability,
+since a spent grant is expected after an unconfirmed success. If Claude no longer
+lists the grant, it says so and still resends (Claude answers safely, e.g.
+`already_used`). If a retry cannot be sent or settled, it exits 3 again.
+`--json` reports `{ provider, result, reason, resetsLeft, cleared, weeklyResetsAt,
+grant: { kind, expiresAt }, requestId }` (plus `uncertain: true` for exit 3, with
+the retry command on stderr) and never includes tokens, emails, or
+account/organization IDs. `cleared` lists only limit names Claude Code recognizes.
 
 The command never refreshes or writes credentials. If the access token has expired,
 run `cq claude quota <label>` (managed refresh) or `cq claude reauth <label>` first.
@@ -324,7 +339,8 @@ The v1 command surface remains available through **`npx shuvquota@1 …`**. The 
 `v1.1.25-final` tag preserves the pre-migration source.
 
 `--local`, `--native`, `--no-factory`, `--billing-day`, `--oauth`, `--manual`,
-`--dry-run`, `--no-browser`, `--base-url`, and `--token` are removed. Use the unified
+`--no-browser`, `--base-url`, and `--token` are removed, as is `--dry-run`
+everywhere except `cq claude reset`. Use the unified
 ownership policy and environment configuration described above. Pre-v2 rows in
 the managed stores are ignored; add those accounts again.
 
