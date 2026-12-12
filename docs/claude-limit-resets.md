@@ -108,7 +108,7 @@ a limit it refills” and is never sent. The server may also insist on its
 
 **Unsettled results:** Claude Code treats `result: "unavailable"` as unsettled (it
 keeps the request ID and applies `cleared`), and `stamp_indeterminate` /
-`reset_unconfirmed` mean unconfirmed. shuvquota reports these, HTTP 429 on the
+`reset_unconfirmed` mean unconfirmed, even alongside `reset` or `already_used`. shuvquota reports these, HTTP 429 on the
 claim, other HTTP errors, refused redirects (the POST uses `redirect: "error"`),
 timeouts and malformed responses as **uncertain** (exit 3) and prints the
 `--retry --grant-id <id> --request-id <id>` command. `--retry` resends exactly

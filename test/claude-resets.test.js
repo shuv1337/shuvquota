@@ -341,6 +341,8 @@ describe("cq claude reset", () => {
 		["unavailable", null, 3, "uncertain (Claude answered unavailable; reported cleared: weekly)"],
 		["not_limited", "stamp_indeterminate", 3, "uncertain (Claude answered not_limited, stamp_indeterminate"],
 		["cooldown", "reset_unconfirmed", 3, "uncertain (Claude answered cooldown, reset_unconfirmed"],
+		["reset", "reset_unconfirmed", 3, "uncertain (Claude answered reset, reset_unconfirmed"],
+		["already_used", "stamp_indeterminate", 3, "uncertain (Claude answered already_used, stamp_indeterminate"],
 	])("maps result %s (%s) to its message and exit code", async (result, reason, exitCode, text) => {
 		const api = fakeApi({ claim: () => Response.json({ result, reason, resets_left: 0, cleared: ["seven_day"], weekly_resets_at: null }) });
 		const run = await cli(["claude", "reset", "work", "--request-id=req_1"], api);
@@ -356,7 +358,7 @@ describe("cq claude reset", () => {
 
 	test("sanitizes reasons, cleared limit names and timestamps from the server", async () => {
 		const api = fakeApi({ claim: () => Response.json({ result: "reset", reason: "server-secret", resets_left: -2,
-			cleared: ["five_hour", "\x1b[2Jserver-secret", 7, "g-weekly", "seven_day_secret", "toString"],
+			cleared: ["five_hour", "\x1b[2Jserver-secret", 7, "g-weekly", "seven_day_secret", "toString", ["five_hour"], { toString: () => "seven_day" }],
 			weekly_resets_at: "2026-12-19T17:00:00Z", extra: "server-secret" }) });
 		const run = await cli(["claude", "reset", "work", "--json", "--request-id=req_1"], api);
 		expect(run.exitCode).toBe(0);

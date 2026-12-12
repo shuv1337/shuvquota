@@ -115,7 +115,7 @@ followed by another flag (`--request-id --dry-run`) is a usage error.
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | `reset` (cleared limits, resets left) or `already_used` |
+| 0 | `reset` (cleared limits, resets left) or `already_used`, without an unconfirmed reason |
 | 1 | Nothing redeemed: `not_limited`, `cooldown`, `ineligible`, no qualifying grant, a failed status/profile read before sending, or HTTP 401/403 on the claim |
 | 2 | Usage error (missing flag values, malformed IDs, bad flag combinations); nothing is sent |
 | 3 | **Uncertain**: result `unavailable` (any reason), an unconfirmed reason (`stamp_indeterminate`, `reset_unconfirmed`), HTTP 429, other HTTP errors or redirects, timeouts, network errors, malformed or unknown responses |
