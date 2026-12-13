@@ -470,6 +470,21 @@ describe("CLI degradation", () => {
 			expect(resetLines(await compact(claude(answering(undefined))))).toEqual([]);
 		});
 
+		test("a top-level reset status beside wrapped windows is read too", async () => {
+			for (const wrapper of ["usage", "quotas", "quota"]) {
+				token = `fixture-claude-${randomUUID()}`;
+				clock = NOW - 2 * HOUR;
+				expect(resets(await json(claude(answering(grants([2, NOW + 7 * DAY])))))).toHaveLength(2);
+				clock = NOW - HOUR;
+				const wrapped = status => () => Response.json({ [wrapper]: windows(), cedar_ember: status });
+				expect(resets(await json(claude(wrapped(grants([1, NOW + 7 * DAY])))))).toEqual([["limit-resets", "1"], ["limit-reset-weekly-1", "1"]]);
+				expect(resets(await json(claude(wrapped(grants()))))).toEqual([]);
+				expect(resets(await json(claude(answering(null))))).toEqual([]);
+				clock = NOW;
+				expect(resets(await json(claude(() => tooMany())))).toEqual([]);
+			}
+		});
+
 		test("a reset status beside all-null windows corrects the stored resets too", async () => {
 			clock = NOW - 2 * HOUR;
 			await json(claude(answering(grants([2, NOW + 7 * DAY]))));
