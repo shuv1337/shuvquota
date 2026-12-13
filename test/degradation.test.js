@@ -4,13 +4,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { runCli } from "../lib/cli.js";
-import { RESET_CREDITS_URL, USAGE_URL } from "../lib/constants.js";
+import { CLAUDE_OAUTH_USAGE_URL as CLAUDE_USAGE_URL, RESET_CREDITS_URL, USAGE_URL } from "../lib/constants.js";
 import { usageCacheKey, withLastGoodUsage } from "../lib/providers/_util.js";
 import { createClaudeProvider } from "../lib/providers/claude.js";
 import { createCodexProvider } from "../lib/providers/codex.js";
 import { loadSnapshot } from "../lib/quota.js";
 import { createUsageCache, resolveUsageCacheFile } from "../lib/usage-cache.js";
-import { RESET_SINCE_READING, normalizeCachedAccount, normalizeCodexAccount, toDisplaySnapshot } from "../lib/snapshot.js";
+import { RESET_SINCE_READING, normalizeCachedAccount, normalizeClaudeAccount, normalizeCodexAccount, toDisplaySnapshot } from "../lib/snapshot.js";
 import { renderCompact, renderStatic } from "../lib/tui/render.js";
 import { stripAnsi } from "../lib/tui/width.js";
 
@@ -20,6 +20,7 @@ const DAY = 24 * HOUR;
 // Wall-clock based: the CLI renders reset times against the real clock.
 const NOW = Math.floor(Date.now() / MINUTE) * MINUTE;
 const iso = ms => new Date(ms).toISOString();
+const CLAUDE_RESETS_URL = `${CLAUDE_USAGE_URL}?cedar_ember=1&skip_spend=1`;
 
 let home;
 beforeEach(() => { home = mkdtempSync(join(tmpdir(), "shuvquota-degradation-")); });
@@ -198,6 +199,30 @@ describe("a partial success keeps the cached extras it could not supply", () => 
 		expect(cache.get(key).carried).toEqual({ "banked-expires": NOW - HOUR });
 	});
 
+	test("a predicate keeps a whole family, only when the fresh reading has none of it, and shows it on request", () => {
+		const cache = new Map();
+		const key = usageCacheKey("claude", "refresh-1");
+		const family = id => id.startsWith("limit-reset");
+		const options = { key, cache, now: NOW, normalize: (good, at) => normalizeClaudeAccount({}, good, at) };
+		const grants = (...counts) => ({ eligible: true, grants: counts.map(resets_left => ({ type: "weekly", resets_left, ends_at: iso(NOW + resets_left * DAY) })) });
+		const body = cedar_ember => ({ seven_day: { utilization: 10 }, cedar_ember });
+		const stored = () => cache.get(key).data.extras.map(extra => [extra.id, extra.value]);
+		const held = [["limit-resets", "3"], ["limit-reset-weekly-1", "1"], ["limit-reset-weekly-2", "2"]];
+
+		withLastGoodUsage({ usage: body(grants(1, 2)) }, { ...options, now: NOW - HOUR });
+		const partial = { usage: body(null), partialExtras: family };
+		expect(withLastGoodUsage(partial, options)).toEqual({ usage: partial.usage });
+		expect(stored()).toEqual(held);
+		expect(cache.get(key).carried).toEqual(Object.fromEntries(held.map(([id]) => [id, NOW - HOUR])));
+		const shown = withLastGoodUsage(partial, { ...options, showCarried: true });
+		expect(shown.carriedExtras.map(extra => [extra.id, extra.value])).toEqual(held);
+		// A reading with its own members replaces the family instead of mixing with it.
+		expect(withLastGoodUsage({ usage: body(grants(5)), partialExtras: family }, { ...options, showCarried: true }))
+			.toEqual({ usage: body(grants(5)) });
+		expect(stored()).toEqual([["limit-resets", "5"], ["limit-reset-weekly-1", "5"]]);
+		expect(cache.get(key).carried).toBeUndefined();
+	});
+
 	test("the file cache only keeps carried times for extras the entry has, never later than the entry", () => {
 		const file = resolveUsageCacheFile({}, home, "codex");
 		const key = usageCacheKey("codex", "acct-1");
@@ -329,7 +354,7 @@ describe("CLI degradation", () => {
 			] },
 		});
 		const claude = () => createClaudeProvider({
-			home, env: {}, now: () => clock, fetchFn: async () => { calls++; return reply(); },
+			home, env: {}, now: () => clock, fetchFn: async url => { expect(url).toBe(CLAUDE_RESETS_URL); calls++; return reply(); },
 			external: () => [{ label: "work", kind: "harness", source: "/fixture/claude.json",
 				access: token, refresh: `${token}-refresh`, expires: null }],
 		});
@@ -353,6 +378,93 @@ describe("CLI degradation", () => {
 		expect(lines).toContain("  ▲ Rate limited; showing data from 32m ago; retrying in 3m");
 		expect(lines.some(line => line.startsWith("  Session: 60% left, resets "))).toBe(true);
 		expect(lines).toContain("  Limit resets: 2");
+	});
+
+	describe("Claude limit resets across readings", () => {
+		// Claude's cooldowns are module-wide per token: a unique token keeps reruns independent.
+		let token;
+		let calls;
+		beforeEach(() => { token = `fixture-claude-${randomUUID()}`; calls = []; });
+		const claude = reply => createClaudeProvider({
+			home, env: {}, now: () => clock,
+			fetchFn: async (url, options) => { calls.push([url, options.method]); return reply(url); },
+			external: () => [{ label: "work", kind: "harness", source: "/fixture/claude.json",
+				access: token, refresh: `${token}-refresh`, expires: null }],
+		});
+		const windows = () => ({
+			five_hour: { utilization: 40, resets_at: iso(clock + 3 * HOUR) },
+			seven_day: { utilization: 10, resets_at: iso(clock + 3 * DAY) },
+		});
+		const grants = (...list) => ({ eligible: true, grants: list.map(([resets_left, ends]) => ({ type: "weekly", resets_left, ends_at: iso(ends) })) });
+		// One usage read that answers with this reset status (`undefined`: no such field).
+		const answering = status => () => Response.json({ ...windows(), spend: null, ...(status === undefined ? {} : { cedar_ember: status }) });
+		// The combined read is refused, so the plain read (no reset status) answers.
+		const paramsRejected = url => (url === CLAUDE_RESETS_URL ? new Response("unknown parameter", { status: 400 }) : Response.json(windows()));
+		const resets = account => account.extras.filter(extra => extra.id.startsWith("limit-reset")).map(extra => [extra.id, extra.value]);
+		const resetLines = lines => lines.filter(line => /reset(s)?: \d/.test(line)).map(line => line.replace(/ ·.*/, ""));
+		const GET = url => [url, "GET"];
+
+		test("a reading without a reset status keeps the last-known resets; a status with none removes them", async () => {
+			clock = NOW - 3 * HOUR;
+			const full = await json(claude(answering(grants([1, NOW - HOUR], [2, NOW + 7 * DAY]))));
+			expect(resets(full)).toEqual([["limit-resets", "3"], ["limit-reset-weekly-1", "1"], ["limit-reset-weekly-2", "2"]]);
+			expect(calls).toEqual([GET(CLAUDE_RESETS_URL)]);
+
+			clock = NOW - 2 * HOUR;
+			calls = [];
+			const kept = await json(claude(paramsRejected));
+			expect(calls).toEqual([GET(CLAUDE_RESETS_URL), GET(CLAUDE_USAGE_URL)]);
+			expect(kept).toMatchObject({ status: "ok", error: null });
+			expect(kept.staleAt).toBeUndefined();
+			expect(kept.extras).toEqual([...full.extras]);
+			expect(resetLines(await compact(claude(paramsRejected)))).toEqual(["  Limit resets: 3", "  Weekly reset: 1", "  Weekly resets: 2"]);
+
+			// The group that expired since it was observed is no longer counted.
+			clock = NOW;
+			calls = [];
+			const later = await json(claude(answering(null)));
+			expect(calls).toEqual([GET(CLAUDE_RESETS_URL)]);
+			expect(later.windows.map(w => w.percentRemaining)).toEqual([60, 90]);
+			expect(resets(later)).toEqual([["limit-resets", "2"], ["limit-reset-weekly-2", "2"]]);
+			expect(resetLines(await compact(claude(answering(undefined))))).toEqual(["  Limit resets: 2", "  Weekly resets: 2"]);
+
+			// A 429 replays the stored reading, carried resets included, with one request.
+			clock = NOW + MINUTE;
+			calls = [];
+			const limited = await json(claude(() => tooMany()));
+			expect(calls).toEqual([GET(CLAUDE_RESETS_URL)]);
+			expect(limited).toMatchObject({ status: "ok", staleAt: iso(NOW), error: "Rate limited; showing data from 1m ago; retrying in 5m" });
+			expect(resets(limited)).toEqual([["limit-resets", "2"], ["limit-reset-weekly-2", "2"]]);
+
+			// Any reset status is authoritative: no grants means the resets are gone for good.
+			clock = NOW + 10 * MINUTE;
+			for (const status of [grants(), { eligible: false, ineligible_reason: "tier" }]) {
+				expect(resets(await json(claude(answering(status))))).toEqual([]);
+				expect(resetLines(await compact(claude(paramsRejected)))).toEqual([]);
+				expect(resets(await json(claude(answering(null))))).toEqual([]);
+				await json(claude(answering(grants([4, NOW + 7 * DAY]))));
+				clock += MINUTE;
+			}
+		});
+
+		test("resets observed more than 24h ago are neither shown, carried again, nor replayed", async () => {
+			clock = NOW - 25 * HOUR;
+			await json(claude(answering(grants([2, NOW + 7 * DAY]))));
+			clock = NOW - 2 * HOUR;
+			expect(resets(await json(claude(answering(null))))).toEqual([["limit-resets", "2"], ["limit-reset-weekly-1", "2"]]);
+
+			clock = NOW;
+			const limited = await json(claude(() => tooMany()));
+			expect(limited).toMatchObject({ status: "ok", staleAt: iso(NOW - 2 * HOUR) });
+			expect(resets(limited)).toEqual([]);
+
+			clock = NOW + 10 * MINUTE;
+			expect(resets(await json(claude(answering(null))))).toEqual([]);
+			expect(resetLines(await compact(claude(answering(null))))).toEqual([]);
+			const [entry] = Object.values(JSON.parse(readFileSync(resolveUsageCacheFile({}, home, "claude"), "utf-8")).entries);
+			expect(entry.carried).toBeUndefined();
+			expect(entry.data.extras).toEqual([]);
+		});
 	});
 });
 

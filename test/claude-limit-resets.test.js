@@ -1,10 +1,10 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getClaudeUserAgent } from "../lib/claude-identity.js";
 import { parseClaudeLimitResets, projectLimitReset } from "../lib/claude-limit-resets.js";
-import { fetchClaudeLimitResets, fetchClaudeOAuthUsage, fetchClaudeUsageWithResets } from "../lib/claude-usage.js";
+import { fetchClaudeLimitResets, fetchClaudeUsageWithResets } from "../lib/claude-usage.js";
 import { createClaudeProvider } from "../lib/providers/claude.js";
 import { loadSnapshot } from "../lib/quota.js";
 import { buildSnapshot, normalizeClaudeAccount, toDisplaySnapshot, toPublicSnapshot } from "../lib/snapshot.js";
@@ -116,125 +116,102 @@ describe("Claude reset grant normalization", () => {
 	});
 });
 
-describe("read-only optional HTTP enrichment", () => {
-	test("optional read aborts at five seconds without losing ordinary usage", async () => {
-		await getClaudeUserAgent();
-		const originalTimeout = globalThis.setTimeout;
-		const delays = [];
-		const timer = spyOn(globalThis, "setTimeout").mockImplementation((fn, ms) => {
-			delays.push(ms);
-			return originalTimeout(fn, 0);
-		});
-		try {
-			const result = await fetchClaudeUsageWithResets("slow-reset", { fetchFn: async (url, options) => {
-				if (url === USAGE_URL) return Response.json(usage);
-				return new Promise((resolve, reject) => {
-					options.signal.addEventListener("abort", () => reject(new DOMException("timeout", "AbortError")), { once: true });
-				});
-			} });
-			expect(delays).toEqual([15000, 5000]);
-			expect(result).toEqual({ success: true, data: usage });
-		} finally {
-			timer.mockRestore();
+describe("read-only usage read with reset grants", () => {
+	// Cooldowns are module-wide per token: unique tokens keep reruns independent.
+	const token = name => `fixture-${name}-${randomUUID()}`;
+	const recorder = reply => {
+		const calls = [];
+		return { calls, fetchFn: async (url, options) => { calls.push({ url, options }); return reply(url, options); } };
+	};
+
+	test("one GET returns usage and grants, with the account bearer and the usage-client User-Agent", async () => {
+		const access = token("combined");
+		const { calls, fetchFn } = recorder(() => Response.json({ ...usage, spend: null, ...fixture }));
+		const result = await fetchClaudeUsageWithResets(access, { fetchFn });
+		expect(calls.map(call => call.url)).toEqual([RESETS_URL]);
+		const { options } = calls[0];
+		expect(options.method).toBe("GET");
+		expect(options.body).toBeUndefined();
+		expect(options.headers.Authorization).toBe(`Bearer ${access}`);
+		expect(options.headers["User-Agent"]).toMatch(/^claude-cli\/\d+\.\d+\.\d+ \(external, cli\) shuvquota$/);
+		expect(options.signal).toBeInstanceOf(AbortSignal);
+		expect(result).toEqual({ success: true, data: { ...usage, spend: null, ...fixture } });
+	});
+
+	test("a usage-shaped answer without grants is final, even with every window null", async () => {
+		for (const body of [usage, { ...usage, cedar_ember: null }, { five_hour: null, seven_day: null }]) {
+			const { calls, fetchFn } = recorder(() => Response.json(body));
+			expect(await fetchClaudeUsageWithResets(token("no-grants"), { fetchFn })).toEqual({ success: true, data: body });
+			expect(calls.length).toBe(1);
 		}
 	});
 
-	test("successful reset cache avoids requests for 15 minutes and isolates accounts", async () => {
-		let now = +NOW;
-		let calls = 0;
-		const options = { now: () => now, fetchFn: async () => { calls++; return Response.json(fixture); } };
-		expect(await fetchClaudeLimitResets("cache-account", options)).toEqual(fixture.cedar_ember);
-		now += 14 * 60 * 1000;
-		expect(await fetchClaudeLimitResets("cache-account", options)).toEqual(fixture.cedar_ember);
-		expect(calls).toBe(1);
-		await fetchClaudeLimitResets("cache-other-account", options);
-		expect(calls).toBe(2);
-		now += 60 * 1000;
-		await fetchClaudeLimitResets("cache-account", options);
-		expect(calls).toBe(3);
-	});
-
-	for (const retryAfter of [null, "600", new Date(+NOW + 600000).toUTCString()]) {
-		test(`reset 429 skips next refresh until cooldown ends (${retryAfter})`, async () => {
-			let now = +NOW;
-			let resetCalls = 0;
-			const options = { now: () => now, fetchFn: async url => {
-				if (url === USAGE_URL) return Response.json(usage);
-				resetCalls++;
-				return new Response(null, { status: 429, headers: retryAfter ? { "retry-after": retryAfter } : {} });
-			} };
-			const token = `cooldown-${retryAfter}`;
-			await fetchClaudeUsageWithResets(token, options);
-			now += 299000;
-			expect(await fetchClaudeUsageWithResets(token, options)).toEqual({ success: true, data: usage });
-			expect(resetCalls).toBe(1);
-			if (retryAfter) {
-				now = +NOW + 599000;
-				await fetchClaudeUsageWithResets(token, options);
-				expect(resetCalls).toBe(1);
-			}
-			now = +NOW + (retryAfter ? 600000 : 300000);
-			await fetchClaudeUsageWithResets(token, options);
-			expect(resetCalls).toBe(2);
-		});
-	}
-
-	test("primary cooldown also prevents direct optional reads", async () => {
-		let calls = 0;
-		const options = { now: () => +NOW, fetchFn: async () => { calls++; return new Response(null, { status: 429 }); } };
-		await fetchClaudeOAuthUsage("primary-cooldown-reset", options);
-		await fetchClaudeUsageWithResets("primary-cooldown-reset", options);
-		expect(await fetchClaudeLimitResets("primary-cooldown-reset", options)).toBeNull();
-		expect(calls).toBe(1);
-	});
-
-	test("only GETs status; uses account bearer and usage-client header; preserves spend", async () => {
-		const calls = [];
-		const result = await fetchClaudeUsageWithResets("fixture-access", { fetchFn: async (url, options) => {
-			calls.push(url);
-			expect(options.method).toBe("GET");
-			expect(options.body).toBeUndefined();
-			expect(options.headers.Authorization).toBe("Bearer fixture-access");
-			expect(options.signal).toBeInstanceOf(AbortSignal);
-			if (url === RESETS_URL) expect(options.headers["User-Agent"]).toMatch(/^claude-cli\/\d+\.\d+\.\d+ \(external, cli\) shuvquota$/);
-			else expect(url).toBe(USAGE_URL);
-			return Response.json(url === USAGE_URL ? usage : fixture);
-		} });
-		expect(calls).toEqual([USAGE_URL, RESETS_URL]);
-		expect(result.data).toEqual({ ...usage, ...fixture });
-	});
-
-	test("already-enriched usage needs no second request", async () => {
-		let calls = 0;
-		const result = await fetchClaudeUsageWithResets("fixture-inline", { fetchFn: async () => {
-			calls++;
-			return Response.json({ ...usage, ...fixture });
-		} });
-		expect(calls).toBe(1);
-		expect(result.data.cedar_ember).toEqual(fixture.cedar_ember);
-	});
-
-	for (const mode of ["missing", "invalid-json", "network", "abort", 401, 403, 404, 429, 500]) {
-		test(`optional ${mode} leaves normal usage successful`, async () => {
-			const result = await fetchClaudeUsageWithResets(`fixture-${mode}`, { fetchFn: async url => {
-				if (url === USAGE_URL) return Response.json(usage);
+	for (const mode of [429, 401, 403, 500, "network", "abort", "invalid-json"]) {
+		test(`${mode} on the usage read fails the scan without a second request`, async () => {
+			const { calls, fetchFn } = recorder(() => {
 				if (mode === "network") throw new Error("fixture failure");
 				if (mode === "abort") throw new DOMException("fixture timeout", "AbortError");
 				if (mode === "invalid-json") return new Response("not JSON");
-				return Response.json({}, { status: typeof mode === "number" ? mode : 200 });
-			} });
-			expect(result).toEqual({ success: true, data: usage });
+				return new Response("denied", { status: mode });
+			});
+			const result = await fetchClaudeUsageWithResets(token(mode), { fetchFn, now: () => +NOW });
+			expect(result.success).toBe(false);
+			expect(calls.map(call => call.url)).toEqual([RESETS_URL]);
+			if (mode === 429) expect(result).toMatchObject({ status: 429, retryAt: +NOW + 300000 });
+			if (mode === "abort") expect(result.error).toBe("Request timed out");
 		});
 	}
 
-	test("failed primary usage never triggers optional reads or refresh", async () => {
-		const calls = [];
-		const result = await fetchClaudeUsageWithResets("fixture-denied", { fetchFn: async (url, opts) => {
-			calls.push([url, opts.method]);
-			return new Response("denied", { status: 401 });
-		} });
-		expect(result.success).toBe(false);
-		expect(calls).toEqual([[USAGE_URL, "GET"]]);
+	test("a 429 starts the cooldown: the next scan makes no request at all", async () => {
+		const access = token("cooldown");
+		let now = +NOW;
+		const { calls, fetchFn } = recorder(() => new Response(null, { status: 429 }));
+		await fetchClaudeUsageWithResets(access, { fetchFn, now: () => now });
+		now += 299000;
+		expect(await fetchClaudeUsageWithResets(access, { fetchFn, now: () => now })).toMatchObject({ success: false, status: 429 });
+		expect(await fetchClaudeLimitResets(access, { fetchFn, now: () => now })).toBeNull();
+		expect(calls.length).toBe(1);
+	});
+
+	for (const status of [400, 404, 422]) {
+		test(`HTTP ${status} on the combined read falls back to the plain read once`, async () => {
+			const { calls, fetchFn } = recorder(url => (url === USAGE_URL ? Response.json(usage) : new Response("unknown parameter", { status })));
+			expect(await fetchClaudeUsageWithResets(token(status), { fetchFn })).toEqual({ success: true, data: usage });
+			expect(calls.map(call => [call.url, call.options.method])).toEqual([[RESETS_URL, "GET"], [USAGE_URL, "GET"]]);
+			expect(calls[1].options.headers["User-Agent"]).toBeUndefined();
+		});
+	}
+
+	test("a 200 without the usage shape falls back once and keeps the reset status it carried", async () => {
+		for (const [body, expected] of [[{}, usage], [null, usage], [fixture, { ...usage, ...fixture }]]) {
+			const { calls, fetchFn } = recorder(url => Response.json(url === USAGE_URL ? usage : body));
+			expect(await fetchClaudeUsageWithResets(token("shape"), { fetchFn })).toEqual({ success: true, data: expected });
+			expect(calls.map(call => call.url)).toEqual([RESETS_URL, USAGE_URL]);
+		}
+	});
+
+	test("a failed fallback is the result; it is never retried", async () => {
+		for (const status of [400, 429, 401]) {
+			const { calls, fetchFn } = recorder(() => new Response("no", { status: calls.length === 1 ? 400 : status }));
+			expect(await fetchClaudeUsageWithResets(token("fallback-fails"), { fetchFn })).toMatchObject({ success: false, status });
+			expect(calls.map(call => call.url)).toEqual([RESETS_URL, USAGE_URL]);
+		}
+	});
+
+	test("the standalone status read caches for 15 minutes and isolates accounts", async () => {
+		let now = +NOW;
+		let calls = 0;
+		const options = { now: () => now, fetchFn: async () => { calls++; return Response.json(fixture); } };
+		const [account, other] = [token("cache"), token("cache-other")];
+		expect(await fetchClaudeLimitResets(account, options)).toEqual(fixture.cedar_ember);
+		now += 14 * 60 * 1000;
+		expect(await fetchClaudeLimitResets(account, options)).toEqual(fixture.cedar_ember);
+		expect(calls).toBe(1);
+		await fetchClaudeLimitResets(other, options);
+		expect(calls).toBe(2);
+		now += 60 * 1000;
+		await fetchClaudeLimitResets(account, options);
+		expect(calls).toBe(3);
 	});
 });
 
@@ -292,7 +269,7 @@ describe("snapshot → JSON → terminal", () => {
 		}
 	});
 
-	test("real adapter fetch path enriches separate accounts without changing external files", async () => {
+	test("real adapter fetch path makes one GET per account without changing external files", async () => {
 		const home = mkdtempSync(join(tmpdir(), "sq-reset-test-"));
 		const file = join(home, "credentials.json");
 		const contents = JSON.stringify({ fixture: "read-only" });
@@ -301,8 +278,8 @@ describe("snapshot → JSON → terminal", () => {
 			const calls = [];
 			globalThis.fetch = async (url, options) => {
 				expect(options.method).toBe("GET");
-				calls.push(options.headers.Authorization);
-				return Response.json(url === USAGE_URL ? usage : options.headers.Authorization === "Bearer fixture-account-1" ? fixture : {});
+				calls.push([url, options.headers.Authorization]);
+				return Response.json(options.headers.Authorization === "Bearer fixture-account-1" ? { ...usage, ...fixture } : usage);
 			};
 			const provider = createClaudeProvider({ home, env: {}, now: () => +NOW,
 				external: () => [1, 2].map(n => ({ label: `account-${n}`, kind: "harness", source: file, access: `fixture-account-${n}`, refresh: `fixture-refresh-${n}`, expires: +NOW + 1000 })),
@@ -312,7 +289,7 @@ describe("snapshot → JSON → terminal", () => {
 			const [first, second] = data.providers[0].accounts;
 			expect(first.extras.filter(e => e.reset).map(e => e.reset)).toEqual(groups);
 			expect(second.extras.filter(e => e.reset)).toEqual([]);
-			expect(calls.length).toBe(4);
+			expect(calls.sort()).toEqual([[RESETS_URL, "Bearer fixture-account-1"], [RESETS_URL, "Bearer fixture-account-2"]]);
 			expect(readFileSync(file, "utf8")).toBe(contents);
 		} finally {
 			rmSync(home, { recursive: true, force: true });

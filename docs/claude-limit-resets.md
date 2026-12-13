@@ -28,6 +28,13 @@ Verified against Claude Code **2.1.319** and a live OAuth account on
   the account has no grants.
 - `claude --help` exposes no non-interactive quota/status command. `--print`
   runs a model prompt, so it was not used for discovery.
+- Re-checked read-only on **December 12, 2026 (PST)** with the Claude Code
+  User-Agent: `GET /api/oauth/usage?cedar_ember=1&skip_spend=1` returns the
+  full usage shape (`five_hour`, `seven_day` with `utilization` and
+  `resets_at`, `seven_day_opus` / `sonnet` / `oauth_apps` / `cowork` /
+  `omelette`, `limits[]`, `extra_usage`) together with `cedar_ember`; only
+  `spend` is null. shuvquota does not read `spend`, so this one request
+  serves a whole quota scan.
 
 The GET uses the existing OAuth bearer, `anthropic-version: 2023-06-01`, and
 `anthropic-beta: oauth-2025-04-20`. No browser cookies or new credentials are needed.
@@ -54,8 +61,8 @@ it has been spent. Missing expiry remains unknown rather than inventing a date.
 Groups preserve distinct expiry dates even when their types match.
 
 **Read-only proof:** the installed client separates this GET status read from
-its redemption function (below). Quota scans, watch, and the status enrichment
-only ever GET. No external credential was refreshed or written.
+its redemption function (below). Quota scans and watch only ever GET. No
+external credential was refreshed or written.
 
 ## Claim protocol (`cq claude reset`)
 
@@ -124,15 +131,31 @@ every local check unless `--retry` is given.
 
 ## Implementation
 
-- `lib/claude-usage.js`: fetch ordinary usage first, then optionally enrich only
-  `cedar_ember`. The spend-skipping response never replaces normal limits or
-  spend. Skip the extra request if usage already contains the block or failed.
-  Optional HTTP/network/JSON failures leave normal usage intact. Reset reads
-  have a five-second timeout and cache successful responses for 15 minutes in
-  memory, keyed by a SHA-256 token hash (never the raw token). Reset 429s pause
-  optional reads for at least five minutes, honoring longer Retry-After values;
-  primary usage cooldowns also suppress reset reads. Expired cached grants are
-  filtered during normalization.
+- `lib/claude-usage.js`: `fetchClaudeUsageWithResets` makes **one GET per scan**,
+  the status read above, and uses its body for both the limits and
+  `cedar_ember`. It goes through `fetchClaudeOAuthUsage`, so it has the usage
+  timeout (15 seconds), the per-token 429 cooldown (5, 10, 20, then 30 minutes,
+  or longer if Retry-After asks) and the same error results. Earlier versions
+  made a second, optional GET for the grants; when it was rate limited the scan
+  succeeded without them and the resets vanished from the card and from the
+  stored last-known reading (issue #12).
+- Fallback: the plain `GET /api/oauth/usage` is tried once, and only when the
+  combined read is refused as a request (a 4xx other than 401, 403 or 429) or
+  answers 200 without the usage shape (no `five_hour` / `seven_day*` / `limits`
+  field). A reset status the combined read did return is kept. A 429, 401/403,
+  timeout, network error or unreadable body is the scan's result; nothing is
+  retried.
+- A successful reading with no `cedar_ember` object (the plain fallback, or a
+  null block) says nothing about held resets. The Claude adapter marks the
+  reset extras as partial (`partialExtras` in `lib/providers/_util.js`), so the
+  last-known groups stay on the card and in the stored reading, with their own
+  observation time: they are dropped once that is more than 24 hours old, and
+  groups whose expiry has passed are no longer counted. Any `cedar_ember`
+  object is authoritative, including `eligible: false` or no grants: nothing is
+  carried, so redeemed or expired resets disappear.
+- `fetchClaudeLimitResets` (the standalone status read with a five-second
+  timeout and a 15-minute in-memory cache keyed by a SHA-256 token hash) is no
+  longer called by scans.
 - `lib/claude-limit-resets.js`: pure grouping and constructive projection;
   provider grant identifiers, labels, and telemetry never reach output.
 - Snapshot extras contain a total and one entry per type/expiry group. Group
@@ -144,7 +167,7 @@ every local check unless `--retry` is given.
   renderer's time zone (Pacific by default). Compact output includes year,
   clock, and zone; the TUI uses short dates to fit the detail pane.
 - Credential ownership and refresh policy are unchanged. Both the v2 provider
-  and the legacy read-only account helper use enrichment.
+  and the legacy read-only account helper use the single combined read.
 - `lib/claude-resets.js`: the explicit claim command. Selection is pure
   (`selectClaudeGrant`, reusing `classifyClaudeGrant`); malformed grant dates
   count as not usable (unknown), never as expired; only exact independently
@@ -157,8 +180,9 @@ The fixture in `test/fixtures/claude-limit-resets.json` records the observed
 response shape and quota fields, with synthetic grant IDs/labels and telemetry
 removed. It contains no tokens or account identifiers.
 
-Tests cover GET-only enrichment, bearer isolation, optional failures, preservation
-of spend, inline response support, type/expiry grouping, malformed/spent/paused
+Tests cover the single GET per scan (bearer, User-Agent, no second request after
+429/401/403/5xx/timeout/network errors), the one-time plain fallback, keeping and
+dropping last-known resets, type/expiry grouping, malformed/spent/paused
 and future grants, privacy projection, JSON, compact/static/watch rendering,
 time zones, and the real provider pipeline with isolated fixture credentials.
 
