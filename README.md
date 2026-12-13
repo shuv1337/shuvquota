@@ -47,7 +47,10 @@ Claude accounts with banked **Limit resets** show the total and groups (New-mode
 weekly, Other, etc.) with their expiry dates in the detail pane and `--compact`.
 `--json` includes each group's `reset: { type, count, expiresAt }` metadata in
 account extras, with optional `startsAt` for future grants; timestamps are ISO
-instants, formatted in Pacific time (the renderer's display time zone). Unsupported plans or failed optional reads show nothing. Quota and
+instants, formatted in Pacific time (the renderer's display time zone). Unsupported plans show nothing. Usage and
+held resets come from one request per scan. If a reading arrives without a
+reset status, the last-known resets (seen within 24 hours, not expired) stay
+on the card; a status that lists none removes them. Quota and
 watch views are read-only: only the explicit `cq claude reset` command below
 claims a Claude reset. See [the data-source notes](docs/claude-limit-resets.md).
 

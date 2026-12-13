@@ -82,13 +82,32 @@ later 429 is answered with that reading (≤24h) as
 Replay is evaluated against now: a window whose `resetsAt` has passed gets null
 percentages and `resetsAt` plus detail "Reset since last reading"; expired
 Claude grant extras are dropped and the total recounted; a Codex
-`banked-expires` that has passed drops it and `banked-resets`. A success whose
-optional sub-call failed lists the extra ids it lacks in `partialExtras`
-(Codex: from its usage summary count, so a count of 0 never gets an expiry);
-the stored reading keeps the previous values for those ids only, recording
-each one's observation time in the entry's `carried` map. A carried value
-older than 24h is neither carried again nor replayed. Other failures never
-fall back.
+`banked-expires` that has passed drops it and `banked-resets`. A success that
+could not supply some extras names them in `partialExtras`: a list of ids
+(Codex: from its usage summary count, so a count of 0 never gets an expiry),
+or a predicate over ids for a family kept whole and only when the fresh
+reading has none of it (Claude reset extras, when the usage has no
+`cedar_ember` object). The stored reading keeps the previous values for those
+ids only, recording each one's observation time in the entry's `carried` map.
+A carried value older than 24h is neither carried again nor replayed. Claude
+(`showCarriedExtras`) also shows carried extras on the fresh card, recounted
+against now like a replay; any `cedar_ember` object, even ineligible or with
+no grants, is authoritative and carries nothing. A result of either kind may
+carry `knownExtras` (`{ match, extras }`), an authoritative answer about a
+family of extras: when the result is not stored itself (a failure, or a
+success with no window), the stored reading's members of that family are
+replaced by it and lose their carried times, so no replay or later carry
+shows values the provider has said are gone. Claude sends one for every reset
+status it receives. For quota scans, `claudeLimitResetStatus` in
+`lib/claude-limit-resets.js` is the only place that says where the status is
+in a usage payload. Other failures never fall back.
+
+A Claude scan makes one usage GET per account
+(`?cedar_ember=1&skip_spend=1`, Claude Code User-Agent) for both windows and
+held resets. The plain usage GET is tried once, only when that read is refused
+as a request (4xx other than 401/403/408/429) or answers 200 without the usage
+shape; never after a 429, 401/403, timeout or network error. Only a 200 with
+the usage shape ends a run of 429 strikes.
 
 Public projection is constructive: copy permitted fields, sanitize every display
 string, and always mask email. `toPublicSnapshot()` never accepts an email reveal
