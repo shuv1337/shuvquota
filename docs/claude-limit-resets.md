@@ -140,11 +140,18 @@ every local check unless `--retry` is given.
   succeeded without them and the resets vanished from the card and from the
   stored last-known reading (issue #12).
 - Fallback: the plain `GET /api/oauth/usage` is tried once, and only when the
-  combined read is refused as a request (a 4xx other than 401, 403 or 429) or
-  answers 200 without the usage shape (no `five_hour` / `seven_day*` / `limits`
-  field). A reset status the combined read did return is kept. A 429, 401/403,
-  timeout, network error or unreadable body is the scan's result; nothing is
-  retried.
+  combined read is refused as a request (a 4xx other than 401, 403, 408 or 429)
+  or answers 200 without the usage shape (no `five_hour` / `seven_day*` /
+  `limits` field). A 429, 401/403, timeout, network error or unreadable body is
+  the scan's result; nothing is retried. Only a 200 with the usage shape ends a
+  run of 429s, so a 200 without limits followed by a rate-limited fallback
+  still backs off 5, 10, 20, then 30 minutes.
+- A reset status the combined read returned is never lost in the fallback: it
+  is put into the plain reading, or reported beside a plain read that failed.
+  For scans, `claudeLimitResetStatus` in `lib/claude-limit-resets.js` is the
+  one place that says where the status is in a usage payload (top level, or
+  inside a `usage` / `quotas` / `quota` wrapper); detection, the fallback and
+  normalization all use it. The claim command's own status read is unchanged.
 - A successful reading with no `cedar_ember` object (the plain fallback, or a
   null block) says nothing about held resets. The Claude adapter marks the
   reset extras as partial (`partialExtras` in `lib/providers/_util.js`), so the
@@ -152,7 +159,11 @@ every local check unless `--retry` is given.
   observation time: they are dropped once that is more than 24 hours old, and
   groups whose expiry has passed are no longer counted. Any `cedar_ember`
   object is authoritative, including `eligible: false` or no grants: nothing is
-  carried, so redeemed or expired resets disappear.
+  carried, so redeemed or expired resets disappear. That holds even when the
+  response cannot become the stored reading (the status came without limits and
+  the fallback failed, or every window was null): the stored reading's reset
+  extras are replaced by what the status says (`knownExtras`), so neither a
+  rate-limited replay nor a later reading without a status brings them back.
 - `fetchClaudeLimitResets` (the standalone status read with a five-second
   timeout and a 15-minute in-memory cache keyed by a SHA-256 token hash) is no
   longer called by scans.
@@ -186,13 +197,17 @@ dropping last-known resets, type/expiry grouping, malformed/spent/paused
 and future grants, privacy projection, JSON, compact/static/watch rendering,
 time zones, and the real provider pipeline with isolated fixture credentials.
 
+The results below were recorded on November 9, 2026, when the display was
+first added. They are kept as a record, not as current numbers: the suite has
+grown since, and the `web/` directory was later retired with the local dashboard.
+
 - Full `bun test`: **765 passed, 0 failed**.
-- `bun run release:pack`: passed; `lib/` and `web/` remain packaged.
+- `bun run release:pack`: passed; `lib/` and `web/` were packaged.
 - `git diff --check`: passed.
 - `bun run preflight`: passed on the clean committed tree. Before committing,
   only the expected uncommitted-work check failed; metadata/files passed.
 
-Live worktree CLI output (`claude work --compact --no-color`, GET-only guard):
+Live worktree CLI output from the same day (`claude work --compact --no-color`, GET-only guard):
 
 ```text
 Claude · work

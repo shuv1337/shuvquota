@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseClaudeLimitResets, projectLimitReset } from "../lib/claude-limit-resets.js";
 import { fetchClaudeLimitResets, fetchClaudeUsageWithResets } from "../lib/claude-usage.js";
-import { createClaudeProvider } from "../lib/providers/claude.js";
+import { createClaudeProvider, toClaudeUsageResult } from "../lib/providers/claude.js";
 import { loadSnapshot } from "../lib/quota.js";
 import { buildSnapshot, normalizeClaudeAccount, toDisplaySnapshot, toPublicSnapshot } from "../lib/snapshot.js";
 import { formatLimitReset } from "../lib/display.js";
@@ -146,7 +146,7 @@ describe("read-only usage read with reset grants", () => {
 		}
 	});
 
-	for (const mode of [429, 401, 403, 500, "network", "abort", "invalid-json"]) {
+	for (const mode of [429, 401, 403, 408, 500, "network", "abort", "invalid-json"]) {
 		test(`${mode} on the usage read fails the scan without a second request`, async () => {
 			const { calls, fetchFn } = recorder(() => {
 				if (mode === "network") throw new Error("fixture failure");
@@ -183,7 +183,7 @@ describe("read-only usage read with reset grants", () => {
 	}
 
 	test("a 200 without the usage shape falls back once and keeps the reset status it carried", async () => {
-		for (const [body, expected] of [[{}, usage], [null, usage], [fixture, { ...usage, ...fixture }]]) {
+		for (const [body, expected] of [[{}, usage], [null, usage], [[], usage], [fixture, { ...usage, ...fixture }]]) {
 			const { calls, fetchFn } = recorder(url => Response.json(url === USAGE_URL ? usage : body));
 			expect(await fetchClaudeUsageWithResets(token("shape"), { fetchFn })).toEqual({ success: true, data: expected });
 			expect(calls.map(call => call.url)).toEqual([RESETS_URL, USAGE_URL]);
@@ -195,6 +195,51 @@ describe("read-only usage read with reset grants", () => {
 			const { calls, fetchFn } = recorder(() => new Response("no", { status: calls.length === 1 ? 400 : status }));
 			expect(await fetchClaudeUsageWithResets(token("fallback-fails"), { fetchFn })).toMatchObject({ success: false, status });
 			expect(calls.map(call => call.url)).toEqual([RESETS_URL, USAGE_URL]);
+		}
+	});
+
+	test("a failed or unusable fallback still reports the reset status the combined read returned", async () => {
+		for (const plain of [() => new Response(null, { status: 429 }), () => new Response("denied", { status: 401 }), () => Response.json([])]) {
+			const { calls, fetchFn } = recorder(url => (url === USAGE_URL ? plain() : Response.json(fixture)));
+			const result = await fetchClaudeUsageWithResets(token("status-kept"), { fetchFn });
+			expect(result.resetStatus).toEqual(fixture.cedar_ember);
+			expect(calls.length).toBe(2);
+		}
+	});
+
+	test("only a usage reading ends a run of 429s: a 200 without limits before each one keeps the backoff", async () => {
+		const access = token("backoff");
+		let now = +NOW;
+		let limited = true;
+		const fetchFn = async url => (url === USAGE_URL && limited ? new Response(null, { status: 429 }) : Response.json(url === USAGE_URL ? usage : {}));
+		const waits = [];
+		for (let scan = 0; scan < 4; scan++) {
+			const result = await fetchClaudeUsageWithResets(access, { fetchFn, now: () => now });
+			waits.push((result.retryAt - now) / 60000);
+			now = result.retryAt;
+		}
+		expect(waits).toEqual([5, 10, 20, 30]);
+		limited = false;
+		expect((await fetchClaudeUsageWithResets(access, { fetchFn, now: () => now })).success).toBe(true);
+		limited = true;
+		expect(((await fetchClaudeUsageWithResets(access, { fetchFn, now: () => now })).retryAt - now) / 60000).toBe(5);
+	});
+
+	test("the reset status is found, and placed, in one location for flat and wrapped usage", async () => {
+		const shown = data => normalizeClaudeAccount({ label: "work" }, { usage: data }, NOW).extras.filter(e => e.reset).map(e => e.reset);
+		for (const wrap of [body => body, body => ({ usage: body }), body => ({ quotas: body })]) {
+			const held = toClaudeUsageResult({ success: true, data: wrap({ ...usage, ...fixture }) }, +NOW);
+			expect(held.partialExtras).toBeUndefined();
+			expect(held.knownExtras.extras.filter(e => e.reset).map(e => e.reset)).toEqual(groups);
+			expect(shown(held.usage)).toEqual(groups);
+			const silent = toClaudeUsageResult({ success: true, data: wrap(usage) }, +NOW);
+			expect(silent.knownExtras).toBeUndefined();
+			expect(silent.partialExtras("limit-reset-weekly-1")).toBe(true);
+			// The fallback puts a status from the combined read where the normalizer reads it.
+			const { fetchFn } = recorder(url => Response.json(url === USAGE_URL ? wrap(usage) : fixture));
+			const merged = await fetchClaudeUsageWithResets(token("wrapped"), { fetchFn });
+			expect(merged.data).toEqual(wrap({ ...usage, ...fixture }));
+			expect(shown(merged.data)).toEqual(groups);
 		}
 	});
 

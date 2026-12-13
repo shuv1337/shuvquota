@@ -447,6 +447,46 @@ describe("CLI degradation", () => {
 			}
 		});
 
+		test("a reset status that arrives without usable windows still corrects the stored resets", async () => {
+			const statusOnly = status => url => (url === CLAUDE_RESETS_URL ? Response.json({ cedar_ember: status }) : tooMany());
+			const held = count => (count ? [["limit-resets", String(count)], ["limit-reset-weekly-1", String(count)]] : []);
+			clock = NOW - 4 * HOUR;
+			expect(resets(await json(claude(answering(grants([3, NOW + 7 * DAY])))))).toEqual(held(3));
+
+			// Status without limits, and the plain fallback is rate limited: the replay follows the status.
+			for (const [left, status] of [[1, grants([1, NOW + 7 * DAY])], [0, grants()], [0, { eligible: false, ineligible_reason: "tier" }]]) {
+				clock += 31 * MINUTE;
+				calls = [];
+				const limited = await json(claude(statusOnly(status)));
+				expect(calls).toEqual([GET(CLAUDE_RESETS_URL), GET(CLAUDE_USAGE_URL)]);
+				expect(limited).toMatchObject({ status: "ok", staleAt: iso(NOW - 4 * HOUR) });
+				expect(resets(limited)).toEqual(held(left));
+				clock += 31 * MINUTE;
+				expect(resets(await json(claude(() => tooMany())))).toEqual(held(left));
+			}
+			// So does a later reading that has no status of its own.
+			clock += 31 * MINUTE;
+			expect(resets(await json(claude(answering(null))))).toEqual([]);
+			expect(resetLines(await compact(claude(answering(undefined))))).toEqual([]);
+		});
+
+		test("a reset status beside all-null windows corrects the stored resets too", async () => {
+			clock = NOW - 2 * HOUR;
+			await json(claude(answering(grants([2, NOW + 7 * DAY]))));
+			clock = NOW - HOUR;
+			const empty = await json(claude(() => Response.json({ five_hour: null, seven_day: null, cedar_ember: grants() })));
+			expect(empty).toMatchObject({ status: "error", windows: [] });
+			expect(calls.length).toBe(2);
+
+			clock = NOW;
+			const limited = await json(claude(() => tooMany()));
+			expect(limited).toMatchObject({ status: "ok", staleAt: iso(NOW - 2 * HOUR) });
+			expect(limited.windows.map(w => w.percentRemaining)).toEqual([60, 90]);
+			expect(resets(limited)).toEqual([]);
+			clock = NOW + 10 * MINUTE;
+			expect(resets(await json(claude(answering(null))))).toEqual([]);
+		});
+
 		test("resets observed more than 24h ago are neither shown, carried again, nor replayed", async () => {
 			clock = NOW - 25 * HOUR;
 			await json(claude(answering(grants([2, NOW + 7 * DAY]))));
