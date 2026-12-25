@@ -446,6 +446,7 @@ describe("Colab HTTP protocol, XSSI stripping, and balance/tier normalization", 
 		["SUBSCRIPTION_TIER_PRO_PLUS", "Colab Pro+"],
 		["SUBSCRIPTION_TIER_UNSPECIFIED", null],
 		["SUBSCRIPTION_TIER_ENTERPRISE_UNKNOWN", null],
+		["constructor", null],
 		[null, null],
 	])("maps allowlisted subscription tier %s -> %s and accepts zero balance", async (tier, expectedPlan) => {
 		const res = await fetchColabUsage(SECRET_TOKEN, {
