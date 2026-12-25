@@ -16,9 +16,13 @@ import { join } from "node:path";
 import {
 	COLAB_CCU_INFO_URL,
 	COLAB_CLIENT_AGENT,
+	COLAB_DISABLE_KEYRING_ENV,
+	COLAB_KEYRING_LOCATION,
 	COLAB_SUBSCRIPTION_URL,
 	createColabProvider,
 	fetchColabUsage,
+	parseColabKeyringEntry,
+	readColabKeyring,
 	resolveColabTokenFile,
 	stripColabXssiPrefix,
 } from "../../lib/providers/colab.js";
@@ -38,7 +42,7 @@ import {
 } from "../../lib/snapshot.js";
 import { createUsageCache, resolveUsageCacheFile, usageCacheKey, USAGE_CACHE_MAX_AGE_MS } from "../../lib/usage-cache.js";
 import { parseArgs, runCli, helpText } from "../../lib/cli.js";
-import { renderCompact, renderStatic } from "../../lib/tui/render.js";
+import { formatBalanceDisplay, renderCompact, renderStatic } from "../../lib/tui/render.js";
 import { actionHint, renderShell, TABS } from "../../lib/tui/shell.js";
 import { cellWidth, stripAnsi } from "../../lib/tui/width.js";
 import { keyAction } from "../../lib/tui/terminal.js";
@@ -956,5 +960,397 @@ describe("Colab registry, CLI, and TUI integration", () => {
 		expect(actionHint({ providerId: "colab", kind: "account", status: "error", account: { error: COLAB_SAFE_ERRORS.AUTH } })).toBeNull();
 		const manage = openManage([{ id: "codex", name: "Codex" }], [], { providerFilter: "colab" });
 		expect(manage.providers.map(p => p.id)).toEqual(["codex"]);
+	});
+});
+
+describe("Colab google-colab-cli keyring discovery, live ccu-info extras, and balance display", () => {
+	const KEYRING_CLIENT_SECRET = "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000";
+	const KEYRING_REFRESH_TOKEN = "1//0gfixture-refresh-token-value-000";
+
+	function makeKeyringPayload(overrides = {}) {
+		return JSON.stringify({
+			account: "colab-user@example.com",
+			client_id: "1234567890-fixture.apps.googleusercontent.com",
+			client_secret: KEYRING_CLIENT_SECRET,
+			expiry: new Date(NOW + 3600_000).toISOString(),
+			refresh_token: KEYRING_REFRESH_TOKEN,
+			scopes: ["https://www.googleapis.com/auth/colaboratory"],
+			token: SECRET_TOKEN,
+			token_uri: "https://oauth2.googleapis.com/token",
+			universe_domain: "googleapis.com",
+			...overrides,
+		});
+	}
+
+	test("readColabKeyring invokes platform-specific read-only command with shell:false and swallows errors", async () => {
+		const calls = [];
+		const okExec = async (cmd, args, opts) => {
+			calls.push({ cmd, args, opts });
+			return { stdout: makeKeyringPayload() };
+		};
+
+		const linuxRaw = await readColabKeyring({ platform: "linux", execFileFn: okExec });
+		expect(linuxRaw).toContain(SECRET_TOKEN);
+		const macRaw = await readColabKeyring({ platform: "darwin", execFileFn: okExec });
+		expect(macRaw).toContain(SECRET_TOKEN);
+		expect(await readColabKeyring({ platform: "win32", execFileFn: okExec })).toBeNull();
+
+		expect(calls).toEqual([
+			{
+				cmd: "secret-tool",
+				args: ["lookup", "service", "google-colab-cli", "username", "oauth_token"],
+				opts: { encoding: "utf8", timeout: 2000, maxBuffer: 64 * 1024, shell: false },
+			},
+			{
+				cmd: "security",
+				args: ["find-generic-password", "-s", "google-colab-cli", "-a", "oauth_token", "-w"],
+				opts: { encoding: "utf8", timeout: 2000, maxBuffer: 64 * 1024, shell: false },
+			},
+		]);
+
+		expect(await readColabKeyring({ platform: "linux", execFileFn: async () => ({ stdout: "   \n" }) })).toBeNull();
+		expect(await readColabKeyring({
+			platform: "linux",
+			execFileFn: async () => { throw new Error("secret-tool ENOENT " + SECRET_TOKEN); },
+		})).toBeNull();
+	});
+
+	test("discovers valid google-colab-cli keyring credential, scrubs secrets, and skips usageCache.protect for keyring location", async () => {
+		const protectedPaths = [];
+		const mem = new Map();
+		const usageCache = {
+			get: k => mem.get(k),
+			set: (k, v) => mem.set(k, v),
+			protect: path => protectedPaths.push(path),
+		};
+
+		const provider = createColabProvider({
+			home: root,
+			env: {},
+			now: () => NOW,
+			usageCache,
+			readKeyring: async () => makeKeyringPayload(),
+			fetchFn: async url => url === COLAB_CCU_INFO_URL
+				? makeResponse(")]}'\n" + JSON.stringify({
+					currentBalance: 3015.0287415133307,
+					consumptionRateHourly: 0,
+					assignmentsCount: 0,
+					eligibleGpus: ["H100", "G4", "A100", "L4", "T4"],
+					eligibleTpus: ["V6E1", "V5E1"],
+				}))
+				: makeResponse({ error: { status: "PERMISSION_DENIED" } }, { status: 403 }),
+		});
+
+		const sources = await provider.discoverSources();
+		expect(sources).toEqual([{
+			provider: "colab",
+			label: "colab-cli",
+			kind: "harness",
+			location: COLAB_KEYRING_LOCATION,
+			identityKey: "colab-user@example.com",
+			writable: false,
+		}]);
+
+		const accounts = await provider.discoverAccounts();
+		expect(accounts).toHaveLength(1);
+		expect(accounts[0]).toMatchObject({
+			provider: "colab",
+			label: "colab-cli",
+			email: "colab-user@example.com",
+			kind: "harness",
+			location: COLAB_KEYRING_LOCATION,
+			writable: false,
+			readOnly: true,
+			managed: false,
+			dedupeKey: "email:colab-user@example.com",
+			identityKey: "colab-user@example.com",
+		});
+		expect(JSON.stringify(accounts)).not.toContain(KEYRING_CLIENT_SECRET);
+		expect(JSON.stringify(accounts)).not.toContain(KEYRING_REFRESH_TOKEN);
+
+		const raw = await loadSnapshot({ providers: [provider], now: new Date(NOW) });
+		expect(protectedPaths).toEqual([]);
+		const pub = toPublicSnapshot(raw);
+		const disp = toDisplaySnapshot(raw, { showEmail: true });
+
+		expect(pub.providers[0].accounts[0]).toEqual({
+			label: "colab-cli",
+			email: "c***@example.com",
+			plan: null,
+			status: "ok",
+			error: null,
+			windows: [{
+				id: "compute-units",
+				label: "Compute units",
+				percentRemaining: null,
+				percentUsed: null,
+				resetsAt: null,
+				windowSeconds: null,
+				detail: "3015.0287415133307 CU",
+			}],
+			extras: [
+				COLAB_EXPIRY_EXTRA,
+				{ id: "eligible-gpus", label: "GPUs", value: "H100, G4, A100, L4, T4" },
+			],
+		});
+		expect(disp.providers[0].accounts[0].email).toBe("colab-user@example.com");
+
+		for (const serialized of [JSON.stringify(sources), JSON.stringify(pub), JSON.stringify(disp)]) {
+			expect(serialized).not.toContain(SECRET_TOKEN);
+			expect(serialized).not.toContain(KEYRING_CLIENT_SECRET);
+			expect(serialized).not.toContain(KEYRING_REFRESH_TOKEN);
+		}
+	});
+
+	test("keyring error, malformed JSON, missing token, invalid expiry, and non-email account handling", async () => {
+		for (const badPayload of [
+			null,
+			"",
+			"not-json {" + SECRET_TOKEN,
+			"[]",
+			JSON.stringify({ account: "a@b.com" }),
+			JSON.stringify({ token: "   " }),
+			JSON.stringify({ token: "bad\ntoken" }),
+			JSON.stringify({ token: SECRET_TOKEN, expiry: "not-a-date" }),
+			"x".repeat(65 * 1024),
+		]) {
+			expect(parseColabKeyringEntry(badPayload)).toBeNull();
+			const provider = createColabProvider({
+				home: root, env: {},
+				readKeyring: async () => badPayload,
+			});
+			expect(await provider.discoverAccounts()).toEqual([]);
+			expect(await provider.discoverSources()).toEqual([]);
+		}
+
+		const throwingProvider = createColabProvider({
+			home: root, env: {},
+			readKeyring: async () => { throw new Error("keyring locked"); },
+		});
+		expect(await throwingProvider.discoverAccounts()).toEqual([]);
+		expect(await throwingProvider.discoverSources()).toEqual([]);
+
+		// Non-email account value falls back to token fingerprint identityKey and token dedupeKey
+		const nonEmail = parseColabKeyringEntry(makeKeyringPayload({ account: "not-an-email" }));
+		expect(nonEmail.email).toBeNull();
+		expect(nonEmail.identityKey).toMatch(/^sha256:[0-9a-f]{16}$/);
+		expect(nonEmail.dedupeKey).toMatch(/^token:[0-9a-f]{64}$/);
+	});
+
+	test("expired keyring token fails with EXPIRED without network fetch, refresh, or stale cache fallback", async () => {
+		const env = { XDG_STATE_HOME: join(root, "state-kr") };
+		let calls = 0;
+		// Seed cache with an earlier valid token reading
+		const freshProvider = createColabProvider({
+			home: root, env, now: () => NOW,
+			readKeyring: async () => makeKeyringPayload({ expiry: new Date(NOW + 3600_000).toISOString() }),
+			fetchFn: async url => {
+				calls++;
+				return url === COLAB_CCU_INFO_URL ? makeResponse({ currentBalance: 500 }) : makeResponse({});
+			},
+		});
+		expect((await loadSnapshot({ providers: [freshProvider], now: new Date(NOW) })).providers[0].accounts[0].status).toBe("ok");
+		const callsBeforeExpired = calls;
+
+		// Same token now past expiry -> EXPIRED without fetching or using cached 500 CU
+		const later = NOW + 2 * 3600_000;
+		const expiredProvider = createColabProvider({
+			home: root, env, now: () => later,
+			readKeyring: async () => makeKeyringPayload({ expiry: new Date(NOW + 3600_000).toISOString() }),
+			fetchFn: async () => { calls++; return makeResponse({ currentBalance: 999 }); },
+		});
+		const [account] = (await loadSnapshot({ providers: [expiredProvider], now: new Date(later) })).providers[0].accounts;
+		expect(calls).toBe(callsBeforeExpired);
+		expect(account.status).toBe("error");
+		expect(account.error).toBe(COLAB_SAFE_ERRORS.EXPIRED);
+		expect(account.windows).toEqual([]);
+	});
+
+	test("dedupes keyring with file (file first), honors explicit COLAB_ACCESS_TOKEN_FILE and disable flags", async () => {
+		// 1. File + keyring with same email: file wins in discoverAccounts, both appear in discoverSources
+		const file = defaultTokenPath();
+		writeTokenFile(file, { label: "file-acct", email: "COLAB-USER@example.com", accessToken: SECOND_TOKEN }, 0o600);
+		const sameEmailProvider = createColabProvider({
+			home: root, env: {},
+			readKeyring: async () => makeKeyringPayload({ account: "colab-user@example.com", token: SECRET_TOKEN }),
+		});
+		expect((await sameEmailProvider.discoverSources()).map(s => [s.label, s.location])).toEqual([
+			["file-acct", file],
+			["colab-cli", COLAB_KEYRING_LOCATION],
+		]);
+		expect((await sameEmailProvider.discoverAccounts()).map(a => [a.label, a.location])).toEqual([
+			["file-acct", file],
+		]);
+
+		// 2. File with email + keyring with empty account and SAME token: file wins in discoverAccounts, both in discoverSources
+		const sameTokenProvider = createColabProvider({
+			home: root, env: {},
+			readKeyring: async () => makeKeyringPayload({ account: "", token: SECOND_TOKEN }),
+		});
+		expect((await sameTokenProvider.discoverSources()).map(s => [s.label, s.location])).toEqual([
+			["file-acct", file],
+			["colab-cli", COLAB_KEYRING_LOCATION],
+		]);
+		expect((await sameTokenProvider.discoverAccounts()).map(a => [a.label, a.location])).toEqual([
+			["file-acct", file],
+		]);
+
+		// 3. Distinct keyring email is kept after file entry
+		const distinctProvider = createColabProvider({
+			home: root, env: {},
+			readKeyring: async () => makeKeyringPayload({ account: "other@example.com", token: SECRET_TOKEN }),
+		});
+		expect((await distinctProvider.discoverAccounts()).map(a => a.label)).toEqual(["file-acct", "colab-cli"]);
+
+		// 4. Explicit COLAB_ACCESS_TOKEN_FILE skips keyring entirely
+		let keyringCalled = 0;
+		const explicitFile = join(root, "explicit.json");
+		writeTokenFile(explicitFile, { label: "explicit", accessToken: SECOND_TOKEN }, 0o600);
+		const explicitProvider = createColabProvider({
+			home: root,
+			env: { COLAB_ACCESS_TOKEN_FILE: explicitFile },
+			readKeyring: async () => { keyringCalled++; return makeKeyringPayload(); },
+		});
+		expect((await explicitProvider.discoverAccounts()).map(a => a.label)).toEqual(["explicit"]);
+		expect(keyringCalled).toBe(0);
+
+		// 5. SHUVQUOTA_DISABLE_COLAB_KEYRING=1 and readKeyring:false skip keyring
+		const cleanHome = join(root, "no-file-home");
+		const disabledEnv = createColabProvider({
+			home: cleanHome,
+			env: { [COLAB_DISABLE_KEYRING_ENV]: "1" },
+			readKeyring: async () => { keyringCalled++; return makeKeyringPayload(); },
+		});
+		expect(await disabledEnv.discoverAccounts()).toEqual([]);
+		expect(keyringCalled).toBe(0);
+
+		const disabledFlag = createColabProvider({
+			home: cleanHome, env: {}, readKeyring: false,
+		});
+		expect(await disabledFlag.discoverAccounts()).toEqual([]);
+	});
+
+	test("never invokes real OS keyring when any dep (home, env, tokenFile, fetchFn) is injected without deps.readKeyring", async () => {
+		const binDir = join(root, "bin");
+		mkdirSync(binDir, { recursive: true });
+		const marker = join(root, "keyring-invoked");
+		const toolName = process.platform === "darwin" ? "security" : "secret-tool";
+		const scriptPath = join(binDir, toolName);
+		writeFileSync(scriptPath, `#!/bin/sh\ntouch "${marker}"\nprintf '%s' '${makeKeyringPayload()}'\n`, { mode: 0o755 });
+		chmodSync(scriptPath, 0o755);
+
+		const prevPath = process.env.PATH;
+		const prevXdg = process.env.XDG_CONFIG_HOME;
+		const prevTokenFile = process.env.COLAB_ACCESS_TOKEN_FILE;
+		process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+		process.env.XDG_CONFIG_HOME = join(root, "empty-xdg");
+		delete process.env.COLAB_ACCESS_TOKEN_FILE;
+		try {
+			const isolatedHome = createColabProvider({ home: join(root, "h") });
+			const isolatedEnv = createColabProvider({ env: { XDG_CONFIG_HOME: join(root, "xdg") } });
+			const isolatedFetch = createColabProvider({ fetchFn: async () => makeResponse({ currentBalance: 1 }) });
+			const isolatedTokenFile = createColabProvider({ tokenFile: join(root, "missing.json") });
+			expect(await isolatedHome.discoverAccounts()).toEqual([]);
+			expect(await isolatedEnv.discoverAccounts()).toEqual([]);
+			expect(await isolatedFetch.discoverAccounts()).toEqual([]);
+			expect(existsSync(marker)).toBe(false);
+			await expect(isolatedTokenFile.discoverAccounts()).rejects.toThrow(COLAB_SAFE_ERRORS.FILE_NOT_FOUND);
+			expect(existsSync(marker)).toBe(false);
+		} finally {
+			process.env.PATH = prevPath;
+			if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+			else process.env.XDG_CONFIG_HOME = prevXdg;
+			if (prevTokenFile === undefined) delete process.env.COLAB_ACCESS_TOKEN_FILE;
+			else process.env.COLAB_ACCESS_TOKEN_FILE = prevTokenFile;
+		}
+	});
+
+	test("normalizes positive consumptionRateHourly and sanitizes eligibleGpus while keeping simple fixtures unchanged", async () => {
+		const res = await fetchColabUsage(SECRET_TOKEN, {
+			now: () => NOW,
+			fetchFn: async url => url === COLAB_CCU_INFO_URL
+				? makeResponse({
+					currentBalance: 3015.0287415133307,
+					consumptionRateHourly: 1.97,
+					eligibleGpus: ["H100", "H100", "bad gpu!", "T4", "L4", "A100", "G4", "V100", "P100", "K80", "EXTRA9"],
+				})
+				: makeResponse({ tier: "SUBSCRIPTION_TIER_PRO" }),
+		});
+		expect(res.usage).toEqual({
+			currentBalance: 3015.0287415133307,
+			consumptionRateHourly: 1.97,
+			eligibleGpus: ["H100", "T4", "L4", "A100", "G4", "V100", "P100", "K80"],
+		});
+		const snap = normalizeColabAccount({ label: "colab-cli" }, res, new Date(NOW));
+		expect(snap.windows[0].detail).toBe("3015.0287415133307 CU");
+		expect(snap.extras).toEqual([
+			COLAB_EXPIRY_EXTRA,
+			{ id: "compute-units-rate", label: "Usage rate", value: "1.97 CU/hr" },
+			{ id: "eligible-gpus", label: "GPUs", value: "H100, T4, L4, A100, G4, V100, P100, K80" },
+		]);
+
+		// Existing simple fixture without rate/GPUs produces identical [COLAB_EXPIRY_EXTRA]
+		expect(normalizeColabAccount({ label: "simple" }, { usage: { currentBalance: 298.53 } }, new Date(NOW)).extras)
+			.toEqual([COLAB_EXPIRY_EXTRA]);
+	});
+
+	test("formatBalanceDisplay formats human CU in static/compact/watch while JSON preserves canonical decimal", async () => {
+		expect(formatBalanceDisplay("3015.0287415133307 CU")).toBe("3,015.03 CU");
+		expect(formatBalanceDisplay("1000 CU")).toBe("1,000 CU");
+		expect(formatBalanceDisplay("3015.5 CU")).toBe("3,015.5 CU");
+		expect(formatBalanceDisplay("298.53 CU")).toBe("298.53 CU");
+		expect(formatBalanceDisplay("12.5 CU")).toBe("12.5 CU");
+		expect(formatBalanceDisplay("0 CU")).toBe("0 CU");
+		expect(formatBalanceDisplay("0.0000000001234567891234567 CU")).toBe("0.0000000001234567891234567 CU");
+		expect(formatBalanceDisplay("[redacted] CU")).toBe("[redacted] CU");
+
+		const provider = createColabProvider({
+			home: root,
+			env: {},
+			now: () => NOW,
+			readKeyring: async () => makeKeyringPayload(),
+			fetchFn: async url => url === COLAB_CCU_INFO_URL
+				? makeResponse(")]}'\n" + JSON.stringify({
+					currentBalance: 3015.0287415133307,
+					consumptionRateHourly: 0,
+					assignmentsCount: 0,
+					eligibleGpus: ["H100", "G4", "A100", "L4", "T4"],
+					eligibleTpus: ["V6E1", "V5E1"],
+				}))
+				: makeResponse({}, { status: 403 }),
+		});
+
+		let jsonOut = "";
+		await runCli(["colab", "--json"], {
+			providers: [provider],
+			output: { columns: 100, isTTY: false, write(v) { jsonOut += v; } },
+			errorOutput: { write() {} },
+			loadSnapshot: opts => loadSnapshot({ ...opts, now: new Date(NOW) }),
+		});
+		const parsed = JSON.parse(jsonOut);
+		expect(parsed.providers[0].accounts[0].windows[0].detail).toBe("3015.0287415133307 CU");
+
+		const compact = renderCompact(parsed, { now: new Date(NOW) });
+		expect(compact).toEqual([
+			"Colab · colab-cli · c***@example.com",
+			"  Compute units: 3,015.03 CU",
+			"  Next expiry: Not reported",
+			"  GPUs: H100, G4, A100, L4, T4",
+		]);
+
+		for (const [cols, rows] of [[80, 20], [28, 20], [24, 20]]) {
+			const staticText = renderStatic(parsed, { cols, rows, now: new Date(NOW), color: false }).join("\n");
+			expect(staticText).toContain("3,015.03 CU");
+			expect(staticText).not.toContain("3015.0287415133307");
+		}
+
+		const watchText = renderShell({
+			snapshot: parsed, providerFilter: null, selected: "colab:colab-cli", showEmail: false,
+			showHelp: false, showUpNext: false, loading: false, error: null,
+			lastUpdatedAt: new Date(NOW).toISOString(), nextRefreshAt: NOW + 60_000, interval: 60,
+		}, { cols: 100, rows: 24 }, { now: NOW, color: false }).lines.join("\n");
+		expect(watchText).toContain("3,015.03 CU");
+		expect(watchText).toContain("H100, G4, A100, L4, T4");
+		expect(watchText).not.toContain("3015.0287415133307");
 	});
 });

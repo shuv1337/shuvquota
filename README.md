@@ -444,8 +444,12 @@ Verified Colab endpoints do not expose an exact paid compute-unit expiry date
 and `freeCcuQuotaInfo.nextRefillTimestampSec` is not paid expiry), so shuvquota
 always displays `Next expiry: Not reported`.
 
-Shuvquota never writes or modifies the token file, does not mint or refresh
-tokens, and does not access keyrings, ADC, or external CLIs. Unattended
-monitoring requires a separate external process or provider that periodically
-writes a fresh mode `0600` token file. `cq colab sources` lists the configured
-path; quota JSON and terminal views never emit paths or tokens.
+Shuvquota never writes or modifies the token file or keyring, does not mint or
+refresh tokens, and does not invoke ADC or the `colab` CLI. When
+`COLAB_ACCESS_TOKEN_FILE` is not explicitly set (and
+`SHUVQUOTA_DISABLE_COLAB_KEYRING !== "1"`), it also checks `google-colab-cli`'s
+OS keyring entry read-only (`secret-tool` on Linux, `security` on macOS).
+Unattended monitoring requires a separate external process or provider that
+periodically refreshes the keyring or writes a fresh mode `0600` token file.
+`cq colab sources` lists the configured paths/keyring source; quota JSON and
+terminal views never emit paths or tokens.
