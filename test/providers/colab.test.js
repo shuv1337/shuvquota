@@ -1182,14 +1182,27 @@ describe("Colab google-colab-cli keyring discovery, live ccu-info extras, and ba
 			["file-acct", file],
 		]);
 
-		// 2. Distinct keyring email is kept after file entry
+		// 2. File with email + keyring with empty account and SAME token: file wins in discoverAccounts, both in discoverSources
+		const sameTokenProvider = createColabProvider({
+			home: root, env: {},
+			readKeyring: async () => makeKeyringPayload({ account: "", token: SECOND_TOKEN }),
+		});
+		expect((await sameTokenProvider.discoverSources()).map(s => [s.label, s.location])).toEqual([
+			["file-acct", file],
+			["colab-cli", COLAB_KEYRING_LOCATION],
+		]);
+		expect((await sameTokenProvider.discoverAccounts()).map(a => [a.label, a.location])).toEqual([
+			["file-acct", file],
+		]);
+
+		// 3. Distinct keyring email is kept after file entry
 		const distinctProvider = createColabProvider({
 			home: root, env: {},
 			readKeyring: async () => makeKeyringPayload({ account: "other@example.com", token: SECRET_TOKEN }),
 		});
 		expect((await distinctProvider.discoverAccounts()).map(a => a.label)).toEqual(["file-acct", "colab-cli"]);
 
-		// 3. Explicit COLAB_ACCESS_TOKEN_FILE skips keyring entirely
+		// 4. Explicit COLAB_ACCESS_TOKEN_FILE skips keyring entirely
 		let keyringCalled = 0;
 		const explicitFile = join(root, "explicit.json");
 		writeTokenFile(explicitFile, { label: "explicit", accessToken: SECOND_TOKEN }, 0o600);
@@ -1201,7 +1214,7 @@ describe("Colab google-colab-cli keyring discovery, live ccu-info extras, and ba
 		expect((await explicitProvider.discoverAccounts()).map(a => a.label)).toEqual(["explicit"]);
 		expect(keyringCalled).toBe(0);
 
-		// 4. SHUVQUOTA_DISABLE_COLAB_KEYRING=1 and readKeyring:false skip keyring
+		// 5. SHUVQUOTA_DISABLE_COLAB_KEYRING=1 and readKeyring:false skip keyring
 		const cleanHome = join(root, "no-file-home");
 		const disabledEnv = createColabProvider({
 			home: cleanHome,
@@ -1217,7 +1230,7 @@ describe("Colab google-colab-cli keyring discovery, live ccu-info extras, and ba
 		expect(await disabledFlag.discoverAccounts()).toEqual([]);
 	});
 
-	test("never invokes real OS keyring when deps.home, deps.env, or deps.tokenFile is injected without deps.readKeyring", async () => {
+	test("never invokes real OS keyring when any dep (home, env, tokenFile, fetchFn) is injected without deps.readKeyring", async () => {
 		const binDir = join(root, "bin");
 		mkdirSync(binDir, { recursive: true });
 		const marker = join(root, "keyring-invoked");
@@ -1227,18 +1240,28 @@ describe("Colab google-colab-cli keyring discovery, live ccu-info extras, and ba
 		chmodSync(scriptPath, 0o755);
 
 		const prevPath = process.env.PATH;
+		const prevXdg = process.env.XDG_CONFIG_HOME;
+		const prevTokenFile = process.env.COLAB_ACCESS_TOKEN_FILE;
 		process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+		process.env.XDG_CONFIG_HOME = join(root, "empty-xdg");
+		delete process.env.COLAB_ACCESS_TOKEN_FILE;
 		try {
 			const isolatedHome = createColabProvider({ home: join(root, "h") });
 			const isolatedEnv = createColabProvider({ env: { XDG_CONFIG_HOME: join(root, "xdg") } });
+			const isolatedFetch = createColabProvider({ fetchFn: async () => makeResponse({ currentBalance: 1 }) });
 			const isolatedTokenFile = createColabProvider({ tokenFile: join(root, "missing.json") });
 			expect(await isolatedHome.discoverAccounts()).toEqual([]);
 			expect(await isolatedEnv.discoverAccounts()).toEqual([]);
+			expect(await isolatedFetch.discoverAccounts()).toEqual([]);
 			expect(existsSync(marker)).toBe(false);
 			await expect(isolatedTokenFile.discoverAccounts()).rejects.toThrow(COLAB_SAFE_ERRORS.FILE_NOT_FOUND);
 			expect(existsSync(marker)).toBe(false);
 		} finally {
 			process.env.PATH = prevPath;
+			if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+			else process.env.XDG_CONFIG_HOME = prevXdg;
+			if (prevTokenFile === undefined) delete process.env.COLAB_ACCESS_TOKEN_FILE;
+			else process.env.COLAB_ACCESS_TOKEN_FILE = prevTokenFile;
 		}
 	});
 
