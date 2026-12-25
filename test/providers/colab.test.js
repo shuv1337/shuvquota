@@ -8,6 +8,7 @@ import {
 	rmSync,
 	statSync,
 	symlinkSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -305,6 +306,51 @@ describe("Colab token file discovery and security", () => {
 		const replay = (await loadSnapshot({ providers: [provider], now: new Date(NOW + 60_000) })).providers[0].accounts[0];
 		expect([replay.status, replay.windows[0].detail]).toEqual(["ok", "55.25 CU"]);
 		assertIntact();
+	});
+
+	test("guards injected alias/../data against overwriting real/data or reclaiming stale real/data.lock", async () => {
+		const realDir = join(root, "real");
+		const childDir = join(realDir, "child");
+		mkdirSync(childDir, { recursive: true });
+		const alias = join(root, "alias");
+		symlinkSync(childDir, alias);
+		const injectedCachePath = `${alias}/../data`;
+
+		for (const [name, tokenFile, ageStale] of [
+			["data", join(realDir, "data"), false],
+			["stale-lock", join(realDir, "data.lock"), true],
+		]) {
+			const tokenBytes = writeTokenFile(tokenFile, { label: name, accessToken: SECRET_TOKEN }, 0o600);
+			if (ageStale) {
+				const staleTime = (Date.now() - 20_000) / 1000;
+				utimesSync(tokenFile, staleTime, staleTime);
+			}
+			let calls = 0;
+			const provider = createColabProvider({
+				tokenFile,
+				usageCache: createUsageCache({ file: injectedCachePath, provider: "colab", env: {}, lockStaleMs: 1000 }),
+				now: () => NOW,
+				sleep: async () => {},
+				fetchFn: async url => ++calls <= 2
+					? (url === COLAB_CCU_INFO_URL ? makeResponse({ currentBalance: 55.25 }) : makeResponse({ tier: "SUBSCRIPTION_TIER_PRO" }))
+					: makeResponse("rate limited", { status: 429, headers: { "retry-after": "120" } }),
+			});
+
+			const first = (await loadSnapshot({ providers: [provider], now: new Date(NOW) })).providers[0].accounts[0];
+			expect([first.status, first.windows[0].detail]).toEqual(["ok", "55.25 CU"]);
+			expect(existsSync(tokenFile)).toBe(true);
+			expect(readFileSync(tokenFile, "utf8")).toBe(tokenBytes);
+			expect(statSync(tokenFile).mode & 0o777).toBe(0o600);
+
+			const replay = (await loadSnapshot({ providers: [provider], now: new Date(NOW + 60_000) })).providers[0].accounts[0];
+			expect([replay.status, replay.windows[0].detail]).toEqual(["ok", "55.25 CU"]);
+			expect(existsSync(tokenFile)).toBe(true);
+			expect(readFileSync(tokenFile, "utf8")).toBe(tokenBytes);
+			expect(statSync(tokenFile).mode & 0o777).toBe(0o600);
+
+			// Clean token file between sub-cases so stale-lock runs with real/data absent.
+			rmSync(tokenFile, { force: true });
+		}
 	});
 });
 
