@@ -35,6 +35,7 @@ describe("account service", () => {
 	test("only providers with an owned store are manageable", () => {
 		expect(["codex", "claude", "grok", "antigravity"].every(isManageable)).toBe(true);
 		expect(isManageable("cursor")).toBe(false);
+		expect(isManageable("colab")).toBe(false);
 	});
 
 	test("add, reauth, rename, and remove round-trip through the owned store", async () => {
@@ -69,9 +70,12 @@ describe("account service", () => {
 	test("read-only providers and invalid labels are refused", async () => {
 		const options = { store: bound() };
 		const { provider: cursor, calls } = provider("cursor");
+		const { provider: colab, calls: colabCalls } = provider("colab");
 		await expect(addAccount(cursor, "x", options)).rejects.toThrow(/read-only sources/);
+		await expect(addAccount(colab, "x", options)).rejects.toThrow(/Colab accounts are read-only/);
 		expect(() => removeAccount({ id: "proxx", name: "Proxx" }, "x", options)).toThrow(/Proxx accounts are read-only/);
 		expect(calls).toHaveLength(0);
+		expect(colabCalls).toHaveLength(0);
 		for (const label of ["", "  ", "bad\x1b[0m", 5]) expect(() => validateLabel(label)).toThrow(AccountError);
 		expect(validateLabel(" spaced ")).toBe(" spaced ");
 	});
