@@ -3,7 +3,7 @@
 ## Product and runtime
 
 `shuvquota` is a self-managed multi-account quota monitor for Codex, Claude, Grok,
-and Antigravity. Node.js >=18, ESM, **zero runtime dependencies**. Use Bun for tests
+Antigravity, Cursor, OpenCode Go, and Google Colab. Node.js >=18, ESM, **zero runtime dependencies**. Use Bun for tests
 and the commands in `package.json`. Commit only after the
 relevant checks and full `bun test` pass.
 
@@ -75,8 +75,12 @@ A provider fetch result that failed on HTTP 429 carries `rateLimited: true`
 (and `retryAt` when known). The shared wrapper (`withLastGoodUsage`) stores a
 success only as the allowlisted `cachedSnapshotData` view (normalized windows,
 extras, plan; ≥1 window) under `usageCacheKey(provider, identity)`, where the
-identity is the verified account id/email or else the credential itself. A
-later 429 is answered with that reading (≤24h) as
+identity is the verified account id/email or else the credential itself.
+`cachedSnapshotData` keeps windows with numeric `percentRemaining`, plus a
+narrow explicit allowance for Colab's reserved canonical `compute-units`
+absolute-balance window (`percentRemaining`/`percentUsed`/`resetsAt`/`windowSeconds`
+all `null` and canonical `<decimal> CU` detail) without broadening other
+null-percent windows. A later 429 is answered with that reading (≤24h) as
 `{ cached, notice, staleAt, rateLimitError }`; every normalizer renders it via
 `normalizeCachedAccount` (status stays `ok`, `staleAt` copied onto the account).
 Replay is evaluated against now: a window whose `resetsAt` has passed gets null
@@ -108,6 +112,23 @@ held resets. The plain usage GET is tried once, only when that read is refused
 as a request (4xx other than 401/403/408/429) or answers 200 without the usage
 shape; never after a 429, 401/403, timeout or network error. Only a 200 with
 the usage shape ends a run of 429 strikes.
+
+Google Colab (`colab`, `lib/providers/colab.js`) is a read-only provider reading
+a regular mode `0600` JSON token file (`COLAB_ACCESS_TOKEN_FILE` path-only env
+or `$XDG_CONFIG_HOME/shuvquota/colab-access-token.json`). It never reads secrets
+from env/args, never writes managed stores or the token file, and never mints
+tokens or invokes keyrings/ADC/CLIs; unattended monitoring requires a separate
+provider of fresh tokens. It queries fixed `GET /tun/m/ccu-info?authuser=0`
+(refusing redirects, bounded timeout, stripping optional `)]}'\n`, validating
+finite nonnegative `currentBalance`) and optionally
+`GET https://colaboratory.googleapis.com/v1beta/subscription` for the fixed
+`Colab Free` / `Colab Pro` / `Colab Pro+` plan mapping (independent tier
+failures never fail balance; never derive plan from balances). Verified APIs do
+not expose exact paid expiry (Google's rolling 90-day policy does not imply an
+exact date, and `freeCcuQuotaInfo.nextRefillTimestampSec` is not paid expiry),
+so `ok` accounts always emit extra `compute-units-expiry`
+(`Next expiry: Not reported`). Auth failures (401/403) and expired token
+metadata never fall back to stale cache.
 
 Public projection is constructive: copy permitted fields, sanitize every display
 string, and always mask email. `toPublicSnapshot()` never accepts an email reveal

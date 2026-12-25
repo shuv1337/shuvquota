@@ -153,7 +153,7 @@ and no live claim was sent during development.
 | `e` | Toggle email visibility |
 | `?` | Toggle help |
 | `1` | All providers |
-| `2`–`7` | Codex, Claude, Grok, Antigravity, Cursor, OpenCode Go |
+| `2`–`8` | Codex, Claude, Grok, Antigravity, Cursor, OpenCode Go, Colab |
 | `j`/`k`, arrows | Select the next/previous account |
 | PgUp/PgDn | Jump several accounts |
 | `+`/`-` | Increase/decrease refresh interval by 15 seconds |
@@ -171,7 +171,7 @@ shows a stale marker; individual account failures appear on their own cards.
 ### Managing accounts in watch mode
 
 `m` opens the account panel, scoped to the current provider tab (all providers on
-the All or Cursor tab) with the selected account preselected. Inside it:
+the All or read-only tabs) with the selected account preselected. Inside it:
 
 | Key | Action |
 | --- | --- |
@@ -187,8 +187,8 @@ the panel shows the URL too: Ctrl-Y copies it to the clipboard (OSC 52, where th
 terminal allows it) and Ctrl-O reopens the browser. When the provider shows a code
 (Claude), or over SSH and without a display, paste the code or redirect URL into the
 field and press Enter. Esc cancels; a cancelled sign-in never saves a credential.
-The panel manages only shuvquota's own stores; Cursor and harness sessions stay
-read-only. Every change triggers a rescan.
+The panel manages only shuvquota's own stores; Cursor, OpenCode Go, Colab, and
+harness sessions stay read-only. Every change triggers a rescan.
 
 When Anthropic rate-limits quota reads, Claude waits at least five minutes (or a
 longer `Retry-After`) before another request. The card shows the remaining wait.
@@ -246,7 +246,7 @@ When Anthropic rate-limits a Claude account, shuvquota waits 5, 10, 20, then
 30 minutes between attempts.
 
 For every provider, a rate-limited (HTTP 429) usage request does not blank the
-card. Codex, Grok, Antigravity, Cursor, and OpenCode Go make one immediate
+card. Codex, Grok, Antigravity, Cursor, OpenCode Go, and Colab make one immediate
 second attempt when the server asks to wait at most 5 seconds (`Retry-After`,
 or 1 second when it sends none). If the limit persists, the account keeps its
 last good reading (up to 24 hours old) marked `▲ Rate limited; showing data from
@@ -405,3 +405,47 @@ The provider queries OpenCode’s usage endpoint for rolling five-hour, weekly,
 and monthly limits. Database discovery requires a runtime with `node:sqlite`
 (Node 22.5+); the environment and OpenCode auth file also work on Node 18.
 The endpoint reports subscription usage, not credit balance.
+
+### Google Colab
+
+Google Colab is a read-only compute-unit balance source. Configure a regular,
+mode `0600` JSON file at `~/.config/shuvquota/colab-access-token.json` (or
+`$XDG_CONFIG_HOME/shuvquota/colab-access-token.json`), or point
+`COLAB_ACCESS_TOKEN_FILE` (for example in `~/.shuvquota.env`) at another path.
+`COLAB_ACCESS_TOKEN_FILE` accepts only a file path; access tokens are never read
+from environment variables or CLI arguments.
+
+Single-account format:
+
+```json
+{
+  "accessToken": "<google-oauth-access-token>",
+  "label": "personal",
+  "email": "user@example.com",
+  "expiresAt": "2026-12-25T00:00:00Z"
+}
+```
+
+Multi-account files may wrap entries in `{ "accounts": [ ... ] }`. `accessToken`
+(or `access_token`) is required; `label`, `email`, and `expiresAt` (`expires_at`,
+`expires`, or `expiry` as ISO 8601 or epoch seconds/ms) are optional.
+
+Shuvquota queries `GET https://colab.research.google.com/tun/m/ccu-info?authuser=0`
+for `currentBalance` and reports a single `compute-units` window with canonical
+`<decimal> CU` detail (`percentRemaining`, `percentUsed`, `resetsAt`, and
+`windowSeconds` are all `null`). It optionally queries
+`GET https://colaboratory.googleapis.com/v1beta/subscription` with the same
+access token to map `SUBSCRIPTION_TIER_FREE`, `SUBSCRIPTION_TIER_PRO`, and
+`SUBSCRIPTION_TIER_PRO_PLUS` to `Colab Free`, `Colab Pro`, and `Colab Pro+`;
+tier failures never fail the balance, and plan is never derived from balances.
+
+Verified Colab endpoints do not expose an exact paid compute-unit expiry date
+(Google's rolling 90-day policy does not imply an exact per-account expiry date,
+and `freeCcuQuotaInfo.nextRefillTimestampSec` is not paid expiry), so shuvquota
+always displays `Next expiry: Not reported`.
+
+Shuvquota never writes or modifies the token file, does not mint or refresh
+tokens, and does not access keyrings, ADC, or external CLIs. Unattended
+monitoring requires a separate external process or provider that periodically
+writes a fresh mode `0600` token file. `cq colab sources` lists the configured
+path; quota JSON and terminal views never emit paths or tokens.
