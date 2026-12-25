@@ -115,12 +115,19 @@ the usage shape ends a run of 429 strikes.
 
 Google Colab (`colab`, `lib/providers/colab.js`) is a read-only provider reading
 a regular mode `0600` JSON token file (`COLAB_ACCESS_TOKEN_FILE` path-only env
-or `$XDG_CONFIG_HOME/shuvquota/colab-access-token.json`). It never reads secrets
-from env/args, never writes managed stores or the token file, and never mints
-tokens or invokes keyrings/ADC/CLIs; unattended monitoring requires a separate
-provider of fresh tokens. It queries fixed `GET /tun/m/ccu-info?authuser=0`
-(refusing redirects, bounded timeout, stripping optional `)]}'\n`, validating
-finite nonnegative `currentBalance`) and optionally
+or `$XDG_CONFIG_HOME/shuvquota/colab-access-token.json`) and, when
+`COLAB_ACCESS_TOKEN_FILE` is not explicitly configured (and
+`SHUVQUOTA_DISABLE_COLAB_KEYRING !== "1"`), optionally discovering
+`google-colab-cli`'s OS keyring token read-only (`secret-tool` on Linux,
+`security` on macOS, `shell: false`, failing quietly on error). It never reads
+secrets from env/args, never writes managed stores, token files, or keyrings,
+never refreshes or mints tokens, and never invokes the `colab` CLI or ADC;
+unattended monitoring requires a separate provider of fresh tokens. It queries
+fixed `GET /tun/m/ccu-info?authuser=0` (refusing redirects, bounded timeout,
+stripping optional `)]}'\n`, validating finite nonnegative `currentBalance`, plus
+optional allowlisted `consumptionRateHourly > 0` -> `compute-units-rate` and
+`eligibleGpus` -> `eligible-gpus` extras while keeping `windows[0].detail`
+canonical `<decimal> CU`) and optionally
 `GET https://colaboratory.googleapis.com/v1beta/subscription` for the fixed
 `Colab Free` / `Colab Pro` / `Colab Pro+` plan mapping (independent tier
 failures never fail balance; never derive plan from balances). Verified APIs do
