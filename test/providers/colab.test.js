@@ -191,6 +191,89 @@ describe("Colab token file discovery and security", () => {
 		const accounts = await provider.discoverAccounts();
 		expect(accounts.map(a => a.label)).toEqual(["work", "anon"]);
 	});
+
+	test("scrubs known credential values embedded in source labels while keeping explicit source path", async () => {
+		const file = defaultTokenPath();
+		writeTokenFile(file, {
+			accounts: [
+				{ label: `personal ${SECRET_TOKEN}`, accessToken: SECRET_TOKEN },
+				{ label: `cross ${SECRET_TOKEN} ${SECOND_TOKEN}`, accessToken: SECOND_TOKEN },
+			],
+		}, 0o600);
+		const provider = createColabProvider({ home: root, env: {} });
+		const sources = await provider.discoverSources();
+		expect(sources.map(s => [s.label, s.location])).toEqual([
+			["personal [redacted]", file],
+			["cross [redacted]", file],
+		]);
+		expect(JSON.stringify(sources)).not.toContain(SECRET_TOKEN);
+		expect(JSON.stringify(sources)).not.toContain(SECOND_TOKEN);
+
+		let cliOut = "";
+		await runCli(["colab", "sources", "--json"], {
+			providers: [provider],
+			output: { write(v) { cliOut += v; } },
+			errorOutput: { write() {} },
+		});
+		expect(cliOut).toContain(file);
+		expect(cliOut).not.toContain(SECRET_TOKEN);
+		expect(cliOut).not.toContain(SECOND_TOKEN);
+	});
+
+	test("never overwrites token file when COLAB_ACCESS_TOKEN_FILE matches persistent usage cache (direct, symlinked parent, or lock)", async () => {
+		const stateDir = join(root, "state");
+		const cacheFile = resolveUsageCacheFile({ XDG_STATE_HOME: stateDir }, root, "colab");
+		const tokenBytes = writeTokenFile(cacheFile, { label: "colliding", accessToken: SECRET_TOKEN }, 0o600);
+
+		const symlinkParent = join(root, "state-alias");
+		symlinkSync(join(stateDir, "shuvquota"), symlinkParent);
+		const aliasedTokenFile = join(symlinkParent, "colab-usage.json");
+
+		for (const tokenPath of [cacheFile, aliasedTokenFile]) {
+			const env = { XDG_STATE_HOME: stateDir, COLAB_ACCESS_TOKEN_FILE: tokenPath };
+			let calls = 0;
+			const provider = createColabProvider({
+				home: root, env, now: () => NOW,
+				sleep: async () => {},
+				fetchFn: async url => {
+					calls++;
+					if (calls <= 2) {
+						return url === COLAB_CCU_INFO_URL
+							? makeResponse({ currentBalance: 77.5 })
+							: makeResponse({ tier: "SUBSCRIPTION_TIER_PRO" });
+					}
+					return makeResponse("rate limited", { status: 429, headers: { "retry-after": "120" } });
+				},
+			});
+			const snap = await loadSnapshot({ providers: [provider], now: new Date(NOW) });
+			expect(snap.providers[0].accounts[0].status).toBe("ok");
+			expect(snap.providers[0].accounts[0].windows[0].detail).toBe("77.5 CU");
+			// Exact token file bytes and mode MUST remain untouched!
+			expect(readFileSync(cacheFile, "utf8")).toBe(tokenBytes);
+			expect(statSync(cacheFile).mode & 0o777).toBe(0o600);
+			// In-memory cache still serves 429 fallback within the process without touching disk.
+			const snap429 = await loadSnapshot({ providers: [provider], now: new Date(NOW + 60_000) });
+			expect(snap429.providers[0].accounts[0].status).toBe("ok");
+			expect(snap429.providers[0].accounts[0].windows[0].detail).toBe("77.5 CU");
+			expect(readFileSync(cacheFile, "utf8")).toBe(tokenBytes);
+		}
+
+		// Lock file collision also preserves exact bytes.
+		const lockFile = `${cacheFile}.lock`;
+		const lockTokenBytes = writeTokenFile(lockFile, { label: "lock-collide", accessToken: SECOND_TOKEN }, 0o600);
+		const lockProvider = createColabProvider({
+			home: root,
+			env: { XDG_STATE_HOME: stateDir, COLAB_ACCESS_TOKEN_FILE: lockFile },
+			now: () => NOW,
+			fetchFn: async url => url === COLAB_CCU_INFO_URL
+				? makeResponse({ currentBalance: 12 })
+				: makeResponse({}),
+		});
+		const lockSnap = await loadSnapshot({ providers: [lockProvider], now: new Date(NOW) });
+		expect(lockSnap.providers[0].accounts[0].windows[0].detail).toBe("12 CU");
+		expect(readFileSync(lockFile, "utf8")).toBe(lockTokenBytes);
+		expect(statSync(lockFile).mode & 0o777).toBe(0o600);
+	});
 });
 
 describe("Colab HTTP protocol, XSSI stripping, and balance/tier normalization", () => {
@@ -200,16 +283,78 @@ describe("Colab HTTP protocol, XSSI stripping, and balance/tier normalization", 
 		expect(stripColabXssiPrefix("{\"currentBalance\":12}")).toBe("{\"currentBalance\":12}");
 	});
 
-	test("formatCanonicalDecimal produces canonical nonnegative decimal strings", () => {
+	test("formatCanonicalDecimal produces canonical nonnegative decimal strings including small scientific values", () => {
 		expect(formatCanonicalDecimal(0)).toBe("0");
 		expect(formatCanonicalDecimal(-0)).toBe("0");
 		expect(formatCanonicalDecimal(298.53)).toBe("298.53");
 		expect(formatCanonicalDecimal(298.50)).toBe("298.5");
 		expect(formatCanonicalDecimal(100)).toBe("100");
 		expect(formatCanonicalDecimal(1e-7)).toBe("0.0000001");
+		expect(formatCanonicalDecimal(1e-16)).toBe("0.0000000000000001");
+		expect(formatCanonicalDecimal(1.234567891234567e-10)).toBe("0.0000000001234567891234567");
 		for (const bad of [-0.01, -1, NaN, Infinity, -Infinity, "298.53", null, undefined, true, {}]) {
 			expect(formatCanonicalDecimal(bad)).toBeNull();
 		}
+	});
+
+	test("preserves 1e-16 and 1.234567891234567e-10 unredacted through snapshot, public projection, and on-disk 429 cache replay", async () => {
+		const env = { XDG_STATE_HOME: join(root, "state-sci") };
+		for (const [label, balance, expected] of [
+			["tiny-1e16", 1e-16, "0.0000000000000001 CU"],
+			["long-frac", 1.234567891234567e-10, "0.0000000001234567891234567 CU"],
+		]) {
+			const token = `ya29.fixture-sci-${label}-token-000000000000`;
+			const file = join(root, `${label}.json`);
+			writeTokenFile(file, { label, accessToken: token }, 0o600);
+
+			const run1 = createColabProvider({
+				home: root, env: { ...env, COLAB_ACCESS_TOKEN_FILE: file }, now: () => NOW,
+				fetchFn: async url => url === COLAB_CCU_INFO_URL
+					? makeResponse({ currentBalance: balance })
+					: makeResponse({ tier: "SUBSCRIPTION_TIER_PRO" }),
+			});
+			const snap1 = toPublicSnapshot(await loadSnapshot({ providers: [run1], now: new Date(NOW) }));
+			const acct1 = snap1.providers[0].accounts[0];
+			expect(acct1.status).toBe("ok");
+			expect(acct1.windows[0].detail).toBe(expected);
+			expect(acct1.windows[0].detail).not.toContain("[redacted]");
+			expect(cachedSnapshotData(acct1)?.windows[0]?.detail).toBe(expected);
+
+			// Replay from on-disk cache on 429 preserves exact canonical detail too.
+			const run2 = createColabProvider({
+				home: root, env: { ...env, COLAB_ACCESS_TOKEN_FILE: file }, now: () => NOW + 60_000,
+				sleep: async () => {},
+				fetchFn: async () => makeResponse("rate limited", { status: 429, headers: { "retry-after": "120" } }),
+			});
+			const snap2 = toPublicSnapshot(await loadSnapshot({ providers: [run2], now: new Date(NOW + 60_000) }));
+			expect(snap2.providers[0].accounts[0].status).toBe("ok");
+			expect(snap2.providers[0].accounts[0].windows[0].detail).toBe(expected);
+		}
+
+		// Non-canonical opaque token text on compute-units detail MUST still be redacted.
+		const hostile = toPublicSnapshot({
+			schemaVersion: 2,
+			complete: true,
+			providers: [{
+				id: "colab",
+				name: "Colab",
+				accounts: [{
+					label: "bad",
+					status: "ok",
+					windows: [{
+						id: "compute-units",
+						label: "Compute units",
+						percentRemaining: null,
+						percentUsed: null,
+						resetsAt: null,
+						windowSeconds: null,
+						detail: "ya29_secret_opaque_token_1234567890 CU",
+					}],
+					extras: [COLAB_EXPIRY_EXTRA],
+				}],
+			}],
+		});
+		expect(hostile.providers[0].accounts[0].windows[0].detail).toBe("[redacted] CU");
 	});
 
 	test("fetches fixed ccu-info and optional subscription endpoints, honors headers/redirect:manual, ignores freeCcuQuotaInfo", async () => {
@@ -526,7 +671,7 @@ describe("Colab 429 retry, narrow cachedSnapshotData allowance, and on-disk 24h 
 			for (const line of lines) expect(cellWidth(line)).toBeLessThanOrEqual(cols);
 			const joined = lines.join("\n");
 			expect(joined).toContain("298.53 CU");
-			expect(joined).toContain("Next expiry:");
+			expect(joined).toContain(cols >= 26 ? "Next expiry: Not reported" : "Expiry unknown");
 			expect(joined).toContain(cols >= 40 ? "▲ Rate limited" : "▲ Rate");
 		}
 
@@ -658,8 +803,52 @@ describe("Colab registry, CLI, and TUI integration", () => {
 			for (const line of plain) expect(cellWidth(line)).toBeLessThanOrEqual(cols);
 			const text = plain.join("\n");
 			expect(text).toContain("298.53 CU");
-			expect(text).toContain("Next expiry:");
+			expect(text).toContain(cols >= 32 || (cols === 80 && rows === 5) ? "Next expiry: Not reported" : "Expiry unknown");
+			expect(text).not.toMatch(/Not rep[^\n]*…/);
 			expect(text).not.toContain("--%");
+		}
+
+		// Narrow 24-28 columns keep CU suffix visible even with long numeric details and show clean 'Expiry unknown'
+		const longSnap = toPublicSnapshot({
+			schemaVersion: 2,
+			complete: true,
+			providers: [{
+				id: "colab",
+				name: "Colab",
+				accounts: [{
+					label: "personal",
+					status: "ok",
+					windows: [{
+						id: "compute-units",
+						label: "Compute units",
+						percentRemaining: null,
+						percentUsed: null,
+						resetsAt: null,
+						windowSeconds: null,
+						detail: "0.0000000001234567891234567 CU",
+					}],
+					extras: [COLAB_EXPIRY_EXTRA],
+				}],
+			}],
+		});
+		for (const cols of [24, 25, 26, 27, 28]) {
+			const staticLines = renderStatic(longSnap, { cols, rows: 20, now: new Date(NOW), color: false });
+			for (const line of staticLines) expect(cellWidth(line)).toBeLessThanOrEqual(cols);
+			const staticText = staticLines.join("\n");
+			expect(staticText).toContain(" CU");
+			expect(staticText).toContain(cols >= 26 && cols <= 27 ? "Next expiry: Not reported" : "Expiry unknown");
+			expect(staticText).not.toMatch(/Not rep[^\n]*…/);
+
+			const watchLines = renderShell({
+				snapshot: longSnap, providerFilter: null, selected: "colab:personal", showEmail: false,
+				showHelp: false, showUpNext: false, loading: false, error: null,
+				lastUpdatedAt: new Date(NOW).toISOString(), nextRefreshAt: NOW + 60_000, interval: 60,
+			}, { cols, rows: 16 }, { now: NOW, color: false }).lines;
+			for (const line of watchLines) expect(cellWidth(line)).toBe(cols);
+			const watchText = watchLines.join("\n");
+			expect(watchText).toContain(" CU");
+			expect(watchText).toMatch(/Next expiry: Not reported|Expiry unknown/);
+			expect(watchText).not.toMatch(/Not rep[^\n]*…/);
 		}
 
 		// Watch shell: wide (120x30), narrow overview (60x20), narrow stacked (60x24 with providerFilter)
