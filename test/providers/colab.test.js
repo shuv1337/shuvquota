@@ -35,7 +35,7 @@ import {
 	toDisplaySnapshot,
 	toPublicSnapshot,
 } from "../../lib/snapshot.js";
-import { createUsageCache, resolveUsageCacheFile, USAGE_CACHE_MAX_AGE_MS } from "../../lib/usage-cache.js";
+import { createUsageCache, resolveUsageCacheFile, usageCacheKey, USAGE_CACHE_MAX_AGE_MS } from "../../lib/usage-cache.js";
 import { parseArgs, runCli, helpText } from "../../lib/cli.js";
 import { renderCompact, renderStatic } from "../../lib/tui/render.js";
 import { actionHint, renderShell, TABS } from "../../lib/tui/shell.js";
@@ -273,6 +273,38 @@ describe("Colab token file discovery and security", () => {
 		expect(lockSnap.providers[0].accounts[0].windows[0].detail).toBe("12 CU");
 		expect(readFileSync(lockFile, "utf8")).toBe(lockTokenBytes);
 		expect(statSync(lockFile).mode & 0o777).toBe(0o600);
+	});
+
+	test("guards Colab token file against Claude cache override and explicit injected file-backed caches", async () => {
+		const tokenFile = join(root, "tokens", "colab.json");
+		const tokenBytes = writeTokenFile(tokenFile, { label: "guarded", accessToken: SECRET_TOKEN }, 0o600);
+		const parentAlias = join(root, "tokens-alias");
+		symlinkSync(join(root, "tokens"), parentAlias);
+		const assertIntact = () => { expect(readFileSync(tokenFile, "utf8")).toBe(tokenBytes); expect(statSync(tokenFile).mode & 0o777).toBe(0o600); };
+
+		// (a) Claude cache override matching COLAB_ACCESS_TOKEN_FILE (direct and parent symlink) stays in memory.
+		for (const claudeOverride of [tokenFile, join(parentAlias, "colab.json")]) {
+			const cache = createUsageCache({ provider: "claude", home: root, env: { SHUVQUOTA_CLAUDE_USAGE_CACHE: claudeOverride, COLAB_ACCESS_TOKEN_FILE: tokenFile } });
+			const key = usageCacheKey("claude", "acct-1");
+			cache.set(key, { data: { windows: [{ id: "session", label: "Session", percentUsed: 20, percentRemaining: 80 }], extras: [] }, at: NOW });
+			expect(cache.get(key)?.data.windows[0].percentRemaining).toBe(80);
+			assertIntact();
+		}
+
+		// (b) Explicit injected createUsageCache({ file: tokenFile, provider: "colab" }) keeps memory fallback without overwriting tokenFile.
+		let calls = 0;
+		const provider = createColabProvider({
+			tokenFile, usageCache: createUsageCache({ file: tokenFile, provider: "colab", env: {} }),
+			now: () => NOW, sleep: async () => {},
+			fetchFn: async url => ++calls <= 2
+				? (url === COLAB_CCU_INFO_URL ? makeResponse({ currentBalance: 55.25 }) : makeResponse({ tier: "SUBSCRIPTION_TIER_PRO" }))
+				: makeResponse("rate limited", { status: 429, headers: { "retry-after": "120" } }),
+		});
+		expect((await loadSnapshot({ providers: [provider], now: new Date(NOW) })).providers[0].accounts[0].windows[0].detail).toBe("55.25 CU");
+		assertIntact();
+		const replay = (await loadSnapshot({ providers: [provider], now: new Date(NOW + 60_000) })).providers[0].accounts[0];
+		expect([replay.status, replay.windows[0].detail]).toEqual(["ok", "55.25 CU"]);
+		assertIntact();
 	});
 });
 
