@@ -190,7 +190,8 @@ describe("Google AI Plan discovery and read-only credential handling", () => {
 		const provider = createGoogleAiPlanProvider({ dataHome: root, now: () => NOW });
 
 		const accounts = await provider.discoverAccounts();
-		expect(accounts.map(account => account.label)).toEqual([`personal ${SECRET_TOKEN}`, "legacy"]);
+		expect(accounts.map(account => account.label)).toEqual(["personal [redacted]", "legacy"]);
+		expect(accounts[0].label).not.toContain(SECRET_TOKEN);
 		expect(accounts[0]).toMatchObject({
 			provider: "google-ai-plan",
 			email: OWNER_EMAIL.toUpperCase(),
@@ -222,12 +223,16 @@ describe("Google AI Plan discovery and read-only credential handling", () => {
 		const sources = await provider.discoverSources();
 		expect(sources).toHaveLength(2);
 		for (const source of sources) {
-			expect(Object.keys(source).sort()).toEqual(["email", "kind", "label", "location", "provider", "writable"]);
+			expect(Object.keys(source).sort()).toEqual([
+				"email", "identityKey", "kind", "label", "location", "provider", "writable",
+			]);
 			expect(source).toMatchObject({ provider: "google-ai-plan", kind: "harness", writable: false });
 		}
 		expect(sources[0].label).toBe("personal [redacted]");
 		expect(sources[0].email).toBe(OWNER_EMAIL.toUpperCase());
 		expect(sources[0].location).toBe(dbPath);
+		expect(sources[0].identityKey).toMatch(/^sub:[0-9a-f]{64}$/);
+		expect(sources[1].identityKey).toMatch(/^sub:[0-9a-f]{64}$/);
 		const sourceJson = JSON.stringify(sources);
 		for (const secret of [SECRET_TOKEN, SECOND_TOKEN, REFRESH_TOKEN, DPOP_KEY, SUB_VALUE]) {
 			expect(sourceJson).not.toContain(secret);
@@ -276,6 +281,10 @@ describe("Google AI Plan discovery and read-only credential handling", () => {
 		expect(sources.map(source => source.label)).toEqual([
 			"sub-win", "sub-lose", "email-win", "email-lose", "token-win", "token-lose",
 		]);
+		expect(sources[0].identityKey).toMatch(/^sub:[0-9a-f]{64}$/);
+		expect(sources[2].identityKey).toBe("O***@example.com");
+		expect(sources[4].identityKey).toMatch(/^token:[0-9a-f]{64}$/);
+		expect(JSON.stringify(sources)).not.toContain("shared-sub");
 		const accounts = await provider.discoverAccounts();
 		expect(accounts.map(account => account.label)).toEqual(["sub-win", "email-win", "token-win"]);
 	});
@@ -306,7 +315,9 @@ describe("Google AI Plan discovery and read-only credential handling", () => {
 			expires: NOW + 3600_000,
 			location: authPath,
 		});
-		expect(JSON.stringify(await provider.discoverSources())).not.toContain(SECRET_TOKEN);
+		const authSources = await provider.discoverSources();
+		expect(authSources[0].identityKey).toBe("o***@example.com");
+		expect(JSON.stringify(authSources)).not.toContain(SECRET_TOKEN);
 
 		// Symlinked auth file is refused via O_NOFOLLOW.
 		const realFile = join(root, "real-auth.json");
@@ -357,6 +368,121 @@ describe("Google AI Plan discovery and read-only credential handling", () => {
 		expect(fallback.email).toBeNull();
 		const defaultLabel = parseGoogleAiPlanCredential({ access: SECRET_TOKEN });
 		expect(defaultLabel.label).toBe("Google AI Plan");
+	});
+
+	test("scrubs access/refresh/dpop/sub/location from labels before truncation and rejects non-standalone emails", async () => {
+		const longToken = `${SECRET_TOKEN}-${"a".repeat(120)}`;
+		const secretLabel = `  prefix ${longToken} suffix ${REFRESH_TOKEN} ${DPOP_KEY} ${SUB_VALUE} ${root}  `;
+		const parsed = parseGoogleAiPlanCredential({
+			access: longToken,
+			refresh: REFRESH_TOKEN,
+			dpop_key: DPOP_KEY,
+			metadata: { email: `personal <secret> ${OWNER_EMAIL}`, sub: SUB_VALUE },
+		}, { rowLabel: secretLabel, location: root });
+		expect(parsed).not.toBeNull();
+		for (const secret of [
+			longToken, longToken.slice(0, 24), REFRESH_TOKEN, DPOP_KEY, SUB_VALUE, root, OWNER_EMAIL,
+		]) {
+			expect(parsed.label).not.toContain(secret);
+		}
+		expect(parsed.email).toBeNull();
+		expect(parsed.label.length).toBeLessThanOrEqual(80);
+		expect(parsed.label).toContain("[redacted]");
+
+		const emailLabel = parseGoogleAiPlanCredential({ access: SECRET_TOKEN, metadata: { sub: SUB_VALUE } }, {
+			rowLabel: `personal ${SECRET_TOKEN} ${OWNER_EMAIL}`, location: root,
+		});
+		expect(emailLabel.email).toBeNull();
+		expect(emailLabel.label).not.toContain(SECRET_TOKEN);
+		expect(emailLabel.label).not.toContain(OWNER_EMAIL);
+		expect(emailLabel.label).toContain("o***@example.com");
+	});
+
+	test("dataHome isolates deps.env from host XDG_DATA_HOME and ignores empty/relative/file: XDG values", async () => {
+		const saved = process.env.XDG_DATA_HOME;
+		const hostXdg = join(root, "host-xdg");
+		const isolatedHome = join(root, "isolated-home");
+		const absoluteXdg = join(root, "absolute-xdg");
+		await writeCredentialDb(join(hostXdg, "shuvcode", "opencode.db"), [
+			dbCredentialRow({ label: "host-account", value: { metadata: { email: "host@example.com" } } }),
+		]);
+		await writeCredentialDb(join(isolatedHome, ".local", "share", "shuvcode", "opencode.db"), [
+			dbCredentialRow({ label: "isolated-account", value: { metadata: { email: "isolated@example.com" } } }),
+		]);
+		await writeCredentialDb(join(absoluteXdg, "shuvcode", "opencode.db"), [
+			dbCredentialRow({ label: "absolute-account", value: { metadata: { email: "absolute@example.com" } } }),
+		]);
+		try {
+			process.env.XDG_DATA_HOME = hostXdg;
+			const isolated = createGoogleAiPlanProvider({ env: {}, home: isolatedHome, now: () => NOW });
+			expect((await isolated.discoverAccounts()).map(account => account.label)).toEqual(["isolated-account"]);
+		} finally {
+			if (saved === undefined) delete process.env.XDG_DATA_HOME;
+			else process.env.XDG_DATA_HOME = saved;
+		}
+		for (const bad of ["", "   ", "relative/data", "./relative", "file:///tmp/data"]) {
+			const fallback = createGoogleAiPlanProvider({
+				env: { XDG_DATA_HOME: bad }, home: isolatedHome, now: () => NOW,
+			});
+			expect((await fallback.discoverAccounts()).map(account => account.label)).toEqual(["isolated-account"]);
+		}
+		const absolute = createGoogleAiPlanProvider({
+			env: { XDG_DATA_HOME: absoluteXdg }, home: isolatedHome, now: () => NOW,
+		});
+		expect((await absolute.discoverAccounts()).map(account => account.label)).toEqual(["absolute-account"]);
+	});
+
+	test("rejects symlinked opencode.db and symlinked -wal/-shm siblings before opening SQLite", async () => {
+		for (const kind of ["db", "wal", "shm"]) {
+			const caseRoot = join(root, `symlink-${kind}`);
+			const dbPath = join(caseRoot, "shuvcode", "opencode.db");
+			if (kind === "db") {
+				const real = join(root, `real-${kind}.db`);
+				await writeCredentialDb(real, [dbCredentialRow({ label: `real-${kind}` })]);
+				mkdirSync(dirname(dbPath), { recursive: true });
+				symlinkSync(real, dbPath);
+			} else {
+				await writeCredentialDb(dbPath, [dbCredentialRow({ label: `not-${kind}` })]);
+				const target = join(root, `sibling-target-${kind}`);
+				writeFileSync(target, "not sqlite", { mode: 0o600 });
+				symlinkSync(target, `${dbPath}-${kind}`);
+			}
+			const provider = createGoogleAiPlanProvider({ dataHome: caseRoot, now: () => NOW });
+			expect(await provider.discoverAccounts()).toEqual([]);
+			expect(await provider.discoverSources()).toEqual([]);
+		}
+	});
+
+	test("reads committed WAL-mode frames accurately with .db and -wal bytes untouched", async () => {
+		const caseRoot = join(root, "wal-db");
+		const dbPath = join(caseRoot, "shuvcode", "opencode.db");
+		mkdirSync(dirname(dbPath), { recursive: true });
+		const { DatabaseSync } = await import("node:sqlite");
+		const writer = new DatabaseSync(dbPath);
+		try {
+			writer.exec("PRAGMA journal_mode = WAL");
+			writer.exec("PRAGMA wal_autocheckpoint = 0");
+			writer.exec("CREATE TABLE credential (id TEXT, integration_id TEXT, label TEXT, value TEXT, time_updated INTEGER)");
+			writer.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, ?)").run(
+				"1",
+				"google-ai-plan",
+				"wal-account",
+				JSON.stringify(credential({ metadata: { email: "wal@example.com", sub: "wal-sub" } })),
+				1,
+			);
+			const walPath = `${dbPath}-wal`;
+			expect(statSync(walPath).size).toBeGreaterThan(0);
+			const dbBefore = readFileSync(dbPath);
+			const walBefore = readFileSync(walPath);
+			const provider = createGoogleAiPlanProvider({ dataHome: caseRoot, now: () => NOW });
+			const accounts = await provider.discoverAccounts();
+			expect(accounts.map(account => account.label)).toEqual(["wal-account"]);
+			expect(accounts[0].email).toBe("wal@example.com");
+			expect(readFileSync(dbPath)).toEqual(dbBefore);
+			expect(readFileSync(walPath)).toEqual(walBefore);
+		} finally {
+			writer.close();
+		}
 	});
 
 	test("login is refused as read-only", async () => {
@@ -485,6 +611,82 @@ describe("Google AI Plan HTTP fetch, validation, and fallback", () => {
 		});
 	});
 
+	test("rejects secret-like model IDs, adversarial extras, and scopes model-share redaction exemption to google-ai-plan", async () => {
+		const canaries = [
+			"AIzaSyDummySecretTokenValue1234567890",
+			"ghp_fixtureSecretTokenValue1234567890",
+			"ya29.fixture-secret-token-value",
+			"sk-fixture-secret-token-value",
+			"0123456789abcdef0123456789abcdef",
+			"a.b.c",
+			"gemini..bad",
+			"Gemini-4-Neon",
+			"gemini_4_neon",
+			"eyJhbGciOiJub25lIn0.eyJleHAiOjF9.sig",
+		];
+		const modelUsages = canaries.map((modelId, index) => ({ modelId, usedPercentage: 10 + index }));
+		const provider = await providerWithDb([dbCredentialRow()], {
+			fetchFn: async () => makeResponse({ remainingPercentage: 50, modelUsages }),
+		});
+		const [account] = await provider.discoverAccounts();
+		const result = await provider.fetch(account, { now: new Date(NOW) });
+		expect(result.usage.modelUsages).toEqual([]);
+		const snapshot = provider.normalize(account, result, new Date(NOW));
+		expect(snapshot.extras.filter(extra => extra.id.startsWith("model-"))).toEqual([]);
+		const direct = normalizeGoogleAiPlanAccount(
+			{ label: "x" },
+			{ usage: { remainingPercentage: 50, modelUsages } },
+			new Date(NOW),
+		);
+		expect(direct.extras.filter(extra => extra.id.startsWith("model-"))).toEqual([]);
+
+		const extra = {
+			id: "model-gemini-flash-lite-latest",
+			label: "gemini-flash-lite-latest",
+			value: "12.5%",
+		};
+		const projected = toPublicSnapshot({
+			schemaVersion: 2,
+			complete: true,
+			providers: [
+				{ id: "codex", name: "Codex", accounts: [{ label: "work", status: "ok", windows: [], extras: [extra] }] },
+				{ id: "google-ai-plan", name: "Google AI Plan", accounts: [{ label: "work", status: "ok", windows: [], extras: [extra] }] },
+			],
+		});
+		const codexExtra = projected.providers.find(provider => provider.id === "codex").accounts[0].extras[0];
+		const googleExtra = projected.providers.find(provider => provider.id === "google-ai-plan").accounts[0].extras[0];
+		expect(codexExtra.label).toBe("[redacted]");
+		expect(googleExtra.label).toBe("gemini-flash-lite-latest");
+		expect(googleExtra.value).toBe("12.5%");
+	});
+
+	test("caps model extra IDs to 40 chars and deduplicates long colliding model IDs", async () => {
+		const prefix = `gemini-4-${"a".repeat(25)}`;
+		expect(prefix).toHaveLength(34);
+		const firstModel = `${prefix}-x`;
+		const secondModel = `${prefix}-y`;
+		const provider = await providerWithDb([dbCredentialRow()], {
+			fetchFn: async () => makeResponse({
+				remainingPercentage: 50,
+				modelUsages: [
+					{ modelId: firstModel, usedPercentage: 40 },
+					{ modelId: secondModel, usedPercentage: 30 },
+				],
+			}),
+		});
+		const [account] = await provider.discoverAccounts();
+		const result = await provider.fetch(account, { now: new Date(NOW) });
+		const snapshot = provider.normalize(account, result, new Date(NOW));
+		const modelExtras = snapshot.extras.filter(extra => extra.id.startsWith("model-"));
+		expect(modelExtras).toHaveLength(2);
+		expect(modelExtras.map(extra => extra.label).sort()).toEqual([firstModel, secondModel].sort());
+		expect(new Set(modelExtras.map(extra => extra.id)).size).toBe(2);
+		for (const extra of modelExtras) expect(extra.id.length).toBeLessThanOrEqual(40);
+		const pub = snapshotOf(snapshot);
+		expect(pub.extras.some(extra => extra.label === firstModel)).toBe(true);
+		expect(pub.extras.some(extra => extra.label === secondModel)).toBe(true);
+	});
+
 	test("preserves 100% and computes percentUsed without floating-point noise", async () => {
 		for (const [remaining, expectedUsed] of [[100, 0], [99.1, 0.9], [98.7, 1.3], [0, 100]]) {
 			const res = await (async () => {
@@ -540,6 +742,98 @@ describe("Google AI Plan HTTP fetch, validation, and fallback", () => {
 		const result = await provider.fetch(account, { now: new Date(NOW) });
 		expect(result).toEqual({ error: GOOGLE_AI_PLAN_SAFE_ERRORS.UNAVAILABLE });
 		expect(JSON.stringify(result)).not.toContain(SECRET_TOKEN);
+	});
+
+	test("rejects oversized Content-Length before reading the body and cancels it", async () => {
+		let textCalls = 0;
+		let cancelled = false;
+		let readerCalls = 0;
+		const response = {
+			ok: true,
+			status: 200,
+			type: "basic",
+			headers: {
+				get: name => String(name).toLowerCase() === "content-length" ? String(1024 * 1024 + 1) : null,
+			},
+			text: async () => { textCalls++; return "{}"; },
+			body: {
+				getReader: () => { readerCalls++; throw new Error("must not stream"); },
+				cancel: async () => { cancelled = true; },
+			},
+		};
+		const provider = await providerWithDb([dbCredentialRow()], { fetchFn: async () => response });
+		const [account] = await provider.discoverAccounts();
+		const result = await provider.fetch(account, { now: new Date(NOW) });
+		expect(result).toEqual({ error: GOOGLE_AI_PLAN_SAFE_ERRORS.UNAVAILABLE });
+		expect(textCalls).toBe(0);
+		expect(readerCalls).toBe(0);
+		expect(cancelled).toBe(true);
+	});
+
+	test("cancels a streaming body immediately when cumulative chunks exceed 1 MiB", async () => {
+		let cancelled = false;
+		let reads = 0;
+		let textCalls = 0;
+		let releaseLockCalls = 0;
+		const chunks = [new Uint8Array(600 * 1024), new Uint8Array(600 * 1024), new Uint8Array(16)];
+		const response = {
+			ok: true,
+			status: 200,
+			type: "basic",
+			headers: { get: () => null },
+			text: async () => { textCalls++; return "{}"; },
+			body: {
+				getReader() {
+					return {
+						async read() {
+							reads++;
+							const value = chunks.shift();
+							return { done: value === undefined, value };
+						},
+						async cancel() { cancelled = true; },
+						releaseLock() { releaseLockCalls++; },
+					};
+				},
+			},
+		};
+		const provider = await providerWithDb([dbCredentialRow()], { fetchFn: async () => response });
+		const [account] = await provider.discoverAccounts();
+		const result = await provider.fetch(account, { now: new Date(NOW) });
+		expect(result).toEqual({ error: GOOGLE_AI_PLAN_SAFE_ERRORS.UNAVAILABLE });
+		expect(cancelled).toBe(true);
+		expect(reads).toBe(2);
+		expect(chunks).toHaveLength(1);
+		expect(textCalls).toBe(0);
+		expect(releaseLockCalls).toBe(1);
+	});
+
+	test("decodes a valid streamed response body via TextDecoder", async () => {
+		const payload = Buffer.from(JSON.stringify({ remainingPercentage: 72.5 }), "utf8");
+		const chunks = [new Uint8Array(payload.subarray(0, 5)), new Uint8Array(payload.subarray(5))];
+		const response = {
+			ok: true,
+			status: 200,
+			type: "basic",
+			headers: { get: () => null },
+			text: async () => { throw new Error("must use stream reader"); },
+			body: {
+				getReader() {
+					return {
+						async read() {
+							const value = chunks.shift();
+							return { done: value === undefined, value };
+						},
+						async cancel() {},
+						releaseLock() {},
+					};
+				},
+			},
+		};
+		const provider = await providerWithDb([dbCredentialRow()], { fetchFn: async () => response });
+		const [account] = await provider.discoverAccounts();
+		const result = await provider.fetch(account, { now: new Date(NOW) });
+		expect(result.error).toBeUndefined();
+		expect(result.usage.remainingPercentage).toBe(72.5);
 	});
 
 	test.each([401, 403])("HTTP %d is UNAUTHENTICATED with no stale-cache fallback", async status => {
@@ -718,6 +1012,42 @@ describe("Google AI Plan HTTP fetch, validation, and fallback", () => {
 		const failedSnap = provider.normalize(account, failed, new Date(tooLate));
 		expect(failedSnap.status).toBe("error");
 		expect(failedSnap.windows).toEqual([]);
+	});
+
+	test("429 replay after resetTime drops stale model-* extras while showing Reset since last reading", async () => {
+		const cache = new Map();
+		const replies = [
+			makeResponse({
+				remainingPercentage: 80,
+				resetTime: new Date(NOW + 60_000).toISOString(),
+				modelUsages: sampleModels(),
+			}),
+		];
+		const provider = await providerWithDb([dbCredentialRow()], {
+			usageCache: cache,
+			sleep: async () => {},
+			fetchFn: async () => replies.shift(),
+		});
+		const [account] = await provider.discoverAccounts();
+		await provider.fetch(account, { now: new Date(NOW) });
+		const later = NOW + 10 * 60_000;
+		replies.push(
+			makeResponse("slow", { status: 429, headers: { "retry-after": "1" } }),
+			makeResponse("slow", { status: 429, headers: { "retry-after": "60" } }),
+		);
+		const result = await provider.fetch(account, { now: new Date(later) });
+		expect(result.cached).toBeDefined();
+		const snapshot = provider.normalize(account, result, new Date(later));
+		expect(snapshot.status).toBe("ok");
+		expect(snapshot.windows[0]).toMatchObject({
+			id: "monthly",
+			percentRemaining: null,
+			percentUsed: null,
+			resetsAt: null,
+			detail: "Reset since last reading",
+		});
+		expect(snapshot.extras.some(extra => extra.id.startsWith("model-"))).toBe(false);
+		expect(snapshot.extras.find(extra => extra.id === "observed-at")).toBeDefined();
 	});
 
 	test("timeout aborts the request and network errors stay clean", async () => {

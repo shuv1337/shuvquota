@@ -141,22 +141,31 @@ Google AI Plan (`google-ai-plan`, `lib/providers/google-ai-plan.js`) is a
 strictly read-only monthly provider separate from `antigravity` (never use
 Antigravity's `3p` Claude/GPT windows for Gemini). It discovers OAuth
 credentials from Shuvcode/OpenCode `opencode.db` `credential` rows with
-integration `google-ai-plan` and optional bounded `auth.json` entries using
-read-only SQLite and `O_NOFOLLOW`; it never writes/refreshes/mints credentials
-and retains neither `refresh` nor DPoP keys (and never exposes `sub` beyond a
-hashed internal identity/cache key). Locally expired tokens (JWT `exp` or
-stored expiry) return the static expired error before any HTTP request and never
-use stale cache. It queries fixed
+integration `google-ai-plan` and optional bounded `auth.json` entries. SQLite
+paths and present `-wal`/`-shm` siblings are validated with `lstatSync` as
+regular non-symlink files, then opened with
+`new DatabaseSync(path, { readOnly: true, timeout: 1000 })`; `auth.json` uses
+`O_NOFOLLOW`. Read-only avoids SQL/data writes to `.db` and `-wal` and avoids
+`immutable=1` (which can corrupt reads while an active Shuvcode writer holds
+the database), but SQLite WAL readers still coordinate through the `-shm`
+shared-memory reader lock and may create/open that sibling, so this is not a
+claim of zero filesystem writes to `-shm`. It never
+writes/refreshes/mints credentials and retains neither `refresh` nor DPoP keys
+(and never exposes `sub` beyond a hashed internal identity/cache key). Locally
+expired tokens (JWT `exp` or stored expiry) return the static expired error
+before any HTTP request and never use stale cache. It queries fixed
 `GET https://generativelanguage.googleapis.com/v1alpha:getUsagePerUserQuota`
 with bearer authorization only (no body, project/model parameter, or DPoP),
-refuses redirects, enforces a bounded timeout/response, and falls back to the
-last good reading only on HTTP 429. `remainingPercentage` is strictly a finite
-number in `[0, 100]` (explicit `0` preserved; missing/null/non-numeric is
-unavailable). An `ok` account has one `monthly` window with
-`percentUsed = 100 − remaining`, `windowSeconds: null`, optional validated
-model-share extras (canonical model IDs survive public redaction), and an
-observation timestamp; plan stays null. Auth failures (401/403) and every other
-failure never fall back to stale cache.
+refuses redirects, enforces a bounded timeout/response (streaming byte cap plus
+`Content-Length` pre-check), and falls back to the last good reading only on
+HTTP 429. `remainingPercentage` is strictly a finite number in `[0, 100]`
+(explicit `0` preserved; missing/null/non-numeric is unavailable). An `ok`
+account has one `monthly` window with `percentUsed = 100 − remaining`,
+`windowSeconds: null`, optional validated model-share extras (strict lowercase
+model IDs with canonical `model-...` extra IDs survive public redaction only for
+`google-ai-plan`, dropped on post-reset cached replay), and an observation
+timestamp; plan stays null. Auth failures (401/403) and every other failure
+never fall back to stale cache.
 
 Public projection is constructive: copy permitted fields, sanitize every display
 string, and always mask email. `toPublicSnapshot()` never accepts an email reveal
