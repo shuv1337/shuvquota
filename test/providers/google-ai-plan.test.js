@@ -1458,6 +1458,100 @@ describe("Google AI Plan combined into Antigravity", () => {
 		expect(direct.extras).toEqual([{ id: "ai-plan-status", label: "AI Plan Monthly", value: "Unavailable" }]);
 	});
 
+	test("nested 429 fallback never renews the 24h age of replayed Google AI Plan data", async () => {
+		const agCache = new Map();
+		const aiCache = new Map();
+		let agReply = makeResponse(ANTIGRAVITY_BODY);
+		let aiReply = makeResponse({
+			remainingPercentage: 98.7,
+			resetTime: new Date(NOW + 3 * 86400_000).toISOString(),
+			modelUsages: sampleModels(),
+		});
+		const { clock, scan } = await combinedSetup({
+			antigravity: { expires: NOW + 10 * 86400_000 },
+			agCache,
+			aiCache,
+			agFetch: async () => agReply,
+			aiFetch: async () => aiReply,
+		});
+
+		// T0: Antigravity 200 + Google AI Plan 200.
+		const t0 = toDisplaySnapshot(await scan(), { showEmail: true }).providers[0].accounts[0];
+		expect(t0.status).toBe("ok");
+		expect(t0.windows.find(window => window.id === "ai-plan-monthly")).toMatchObject({
+			percentRemaining: 98.7, percentUsed: 1.3,
+			resetsAt: new Date(NOW + 3 * 86400_000).toISOString(),
+		});
+		expect(t0.extras.find(extra => extra.id === "model-gemini-4-neon")).toEqual({
+			id: "model-gemini-4-neon", label: "gemini-4-neon", value: "53.5%",
+		});
+		expect(t0.extras.find(extra => extra.id === "ai-plan-observed-at")?.value).toBe(new Date(NOW).toISOString());
+
+		// T+30m: Antigravity 200 + Google AI Plan 429 -> replayed AI Plan data stays fresh at T0 age.
+		clock.now = NOW + 30 * 60_000;
+		aiReply = makeResponse("slow", { status: 429, headers: { "retry-after": "120" } });
+		const t30 = toDisplaySnapshot(await scan(), { showEmail: true }).providers[0].accounts[0];
+		expect(t30.status).toBe("ok");
+		expect(t30.windows.find(window => window.id === "ai-plan-monthly")).toMatchObject({
+			percentRemaining: 98.7, percentUsed: 1.3,
+			resetsAt: new Date(NOW + 3 * 86400_000).toISOString(),
+		});
+		expect(t30.extras.filter(extra => extra.id.startsWith("model-"))).toHaveLength(4);
+		expect(t30.extras.find(extra => extra.id === "ai-plan-observed-at")?.value).toBe(new Date(NOW).toISOString());
+		expect(t30.extras.find(extra => extra.id === "ai-plan-status")).toEqual({
+			id: "ai-plan-status", label: "AI Plan Monthly", value: "Cached after rate limit",
+		});
+		expect(agCache.size).toBe(1);
+
+		// T+24h15m: Antigravity 429 replays its T+30m cache (23h45m old), but the
+		// embedded AI Plan data is 24h15m old and must be dropped.
+		clock.now = NOW + 24 * 60 * 60_000 + 15 * 60_000;
+		agReply = makeResponse("slow", { status: 429, headers: { "retry-after": "120" } });
+		const t24 = toDisplaySnapshot(await scan(), { showEmail: true }).providers[0].accounts[0];
+		expect(t24.status).toBe("ok");
+		expect(t24.staleAt).toBe(new Date(NOW + 30 * 60_000).toISOString());
+		expect(t24.windows.map(window => window.id)).toEqual([
+			"gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly",
+		]);
+		expect(t24.windows.find(window => window.id === "gemini-weekly")).toMatchObject({
+			label: "Weekly", percentRemaining: 60, percentUsed: 40,
+		});
+		expect(t24.windows.some(window => window.id === "ai-plan-monthly")).toBe(false);
+		expect(t24.extras.some(extra => extra.id.startsWith("model-"))).toBe(false);
+		expect(t24.extras.some(extra => extra.id === "ai-plan-observed-at" || extra.id === "ai-plan-status")).toBe(false);
+
+		// Direct nested replay older than 24h emits only the safe unavailable status.
+		const aged = normalizeAntigravityAccount(
+			{ label: "aged", email: OWNER_EMAIL },
+			{
+				usage: {
+					groups: [{
+						id: "gemini", displayName: "Gemini Models",
+						buckets: [{ bucketId: "weekly", displayName: "Weekly", window: "weekly", percentRemaining: 55 }],
+					}],
+					aiPlan: {
+						cached: {
+							windows: [{
+								id: "monthly", label: "Monthly", percentRemaining: 50, percentUsed: 50,
+								resetsAt: new Date(NOW + 3 * 86400_000).toISOString(), windowSeconds: null,
+							}],
+							extras: [
+								{ id: "model-gemini-4-neon", label: "gemini-4-neon", value: "53.5%" },
+								{ id: "observed-at", label: "Observed", value: new Date(NOW).toISOString() },
+							],
+						},
+						notice: "Rate limited; showing data from 24h ago",
+						staleAt: new Date(NOW).toISOString(),
+					},
+				},
+			},
+			new Date(NOW + 24 * 60 * 60_000 + 15 * 60_000),
+		);
+		expect(aged.status).toBe("ok");
+		expect(aged.windows.map(window => window.id)).toEqual(["gemini-weekly"]);
+		expect(aged.extras).toEqual([{ id: "ai-plan-status", label: "AI Plan Monthly", value: "Unavailable" }]);
+	});
+
 	test("429 cache replay before and after resetTime works on the combined Antigravity card", async () => {
 		const aiCache = new Map();
 		let reply = makeResponse({
