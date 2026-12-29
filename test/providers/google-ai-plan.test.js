@@ -15,6 +15,7 @@ import {
 	ACCOUNT_NORMALIZERS,
 	GOOGLE_AI_PLAN_SAFE_ERRORS,
 	PROVIDER_ORDER,
+	cachedSnapshotData,
 	defaultProviderName,
 	normalizeCodexAccount,
 	normalizeGoogleAiPlanAccount,
@@ -485,6 +486,24 @@ describe("Google AI Plan discovery and read-only credential handling", () => {
 		}
 	});
 
+	test("rejects email candidates with control chars or sanitizeText-altered values", () => {
+		const control = parseGoogleAiPlanCredential(
+			{ access: SECRET_TOKEN, metadata: { email: "person@example.com\x00" } },
+			{ rowLabel: "work" },
+		);
+		expect(control.email).toBeNull();
+		const scrubbed = parseGoogleAiPlanCredential({
+			access: "owner@example.com",
+			metadata: { email: "owner@example.com" },
+		});
+		expect(scrubbed.email).toBeNull();
+		const tooLong = parseGoogleAiPlanCredential({
+			access: SECRET_TOKEN,
+			metadata: { email: `${"a".repeat(250)}@example.com` },
+		});
+		expect(tooLong.email).toBeNull();
+	});
+
 	test("login is refused as read-only", async () => {
 		const provider = createGoogleAiPlanProvider({ dataHome: root, now: () => NOW });
 		await expect(provider.login()).rejects.toThrow("Google AI Plan accounts are read-only; sign in via Shuvcode.");
@@ -660,11 +679,59 @@ describe("Google AI Plan HTTP fetch, validation, and fallback", () => {
 		expect(googleExtra.value).toBe("12.5%");
 	});
 
+	test("rejects embedded long hex/opaque model IDs across normalization, cache, and projections", async () => {
+		const badModel = "gemini-0123456789abcdef0123456789abcdef";
+		const badExtra = { id: `model-${badModel}`.slice(0, 40), label: badModel, value: "12.5%" };
+		const account = { label: "work", provider: "google-ai-plan" };
+		const normalized = normalizeGoogleAiPlanAccount(
+			account,
+			{ usage: { remainingPercentage: 50, modelUsages: [{ modelId: badModel, usedPercentage: 12.5 }] } },
+			new Date(NOW),
+		);
+		expect(normalized.extras.some(extra => extra.id.startsWith("model-"))).toBe(false);
+		const stored = cachedSnapshotData({ ...normalized, extras: [badExtra] });
+		expect(stored.extras[0].label).toBe("[redacted]");
+		const replayed = normalizeGoogleAiPlanAccount(account, {
+			cached: { windows: normalized.windows, extras: [badExtra] },
+			notice: "Rate limited; showing data from 1m ago",
+			staleAt: new Date(NOW).toISOString(),
+		}, new Date(NOW));
+		expect(replayed.extras[0].label).toBe("[redacted]");
+		const rawSnapshot = {
+			schemaVersion: 2,
+			complete: true,
+			providers: [{
+				id: "google-ai-plan",
+				name: "Google AI Plan",
+				accounts: [{
+					label: "work", email: null, plan: null, status: "ok", error: null,
+					windows: normalized.windows, extras: [badExtra],
+				}],
+			}],
+		};
+		for (const output of [toPublicSnapshot(rawSnapshot), toDisplaySnapshot(rawSnapshot, { showEmail: true })]) {
+			const extra = output.providers[0].accounts[0].extras[0];
+			expect(extra.label).toBe("[redacted]");
+			expect(JSON.stringify(output)).not.toContain(badModel);
+		}
+		for (const modelId of [
+			"gemini-4-neon", "gemini-4-carbon", "gemini-3.5-flash-lite",
+			"gemini-flash-lite-latest", "gemini-2.5-pro-preview-06-05",
+		]) {
+			const ok = normalizeGoogleAiPlanAccount(
+				account,
+				{ usage: { remainingPercentage: 50, modelUsages: [{ modelId, usedPercentage: 1 }] } },
+				new Date(NOW),
+			);
+			expect(ok.extras.some(extra => extra.label === modelId)).toBe(true);
+		}
+	});
+
 	test("caps model extra IDs to 40 chars and deduplicates long colliding model IDs", async () => {
-		const prefix = `gemini-4-${"a".repeat(25)}`;
+		const prefix = "gemini-pro-ultra-preview-2026-06-x";
 		expect(prefix).toHaveLength(34);
-		const firstModel = `${prefix}-x`;
-		const secondModel = `${prefix}-y`;
+		const firstModel = `${prefix}-a`;
+		const secondModel = `${prefix}-b`;
 		const provider = await providerWithDb([dbCredentialRow()], {
 			fetchFn: async () => makeResponse({
 				remainingPercentage: 50,
