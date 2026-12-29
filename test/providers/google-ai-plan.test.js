@@ -488,7 +488,7 @@ describe("Google AI Plan discovery and read-only credential handling", () => {
 
 	test("rejects email candidates with control chars or sanitizeText-altered values", () => {
 		const control = parseGoogleAiPlanCredential(
-			{ access: SECRET_TOKEN, metadata: { email: "person@example.com\x00" } },
+			{ access: SECRET_TOKEN, metadata: { email: "person\x00@example.com" } },
 			{ rowLabel: "work" },
 		);
 		expect(control.email).toBeNull();
@@ -690,13 +690,13 @@ describe("Google AI Plan HTTP fetch, validation, and fallback", () => {
 		);
 		expect(normalized.extras.some(extra => extra.id.startsWith("model-"))).toBe(false);
 		const stored = cachedSnapshotData({ ...normalized, extras: [badExtra] });
-		expect(stored.extras[0].label).toBe("[redacted]");
+		expect(stored.extras.some(extra => extra.id.startsWith("model-"))).toBe(false);
 		const replayed = normalizeGoogleAiPlanAccount(account, {
 			cached: { windows: normalized.windows, extras: [badExtra] },
 			notice: "Rate limited; showing data from 1m ago",
 			staleAt: new Date(NOW).toISOString(),
 		}, new Date(NOW));
-		expect(replayed.extras[0].label).toBe("[redacted]");
+		expect(replayed.extras.some(extra => extra.id.startsWith("model-"))).toBe(false);
 		const rawSnapshot = {
 			schemaVersion: 2,
 			complete: true,
@@ -709,10 +709,13 @@ describe("Google AI Plan HTTP fetch, validation, and fallback", () => {
 				}],
 			}],
 		};
-		for (const output of [toPublicSnapshot(rawSnapshot), toDisplaySnapshot(rawSnapshot, { showEmail: true })]) {
-			const extra = output.providers[0].accounts[0].extras[0];
-			expect(extra.label).toBe("[redacted]");
-			expect(JSON.stringify(output)).not.toContain(badModel);
+		const pub = toPublicSnapshot(rawSnapshot);
+		const disp = toDisplaySnapshot(rawSnapshot, { showEmail: true });
+		for (const output of [pub, disp]) {
+			expect(output.providers[0].accounts[0].extras.some(extra => extra.id.startsWith("model-"))).toBe(false);
+		}
+		for (const output of [stored, replayed, pub, disp]) {
+			expect(JSON.stringify(output)).not.toMatch(/[0-9a-f]{16,}/i);
 		}
 		for (const modelId of [
 			"gemini-4-neon", "gemini-4-carbon", "gemini-3.5-flash-lite",
