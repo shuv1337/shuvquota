@@ -3,7 +3,8 @@
 ## Product and runtime
 
 `shuvquota` is a self-managed multi-account quota monitor for Codex, Claude, Grok,
-Antigravity, Cursor, OpenCode Go, Google Colab, and Google AI Plan. Node.js >=18, ESM, **zero runtime dependencies**. Use Bun for tests
+Antigravity (including combined read-only Google AI Plan monthly quota), Cursor,
+OpenCode Go, and Google Colab. Node.js >=18, ESM, **zero runtime dependencies**. Use Bun for tests
 and the commands in `package.json`. Commit only after the
 relevant checks and full `bun test` pass.
 
@@ -137,13 +138,14 @@ so `ok` accounts always emit extra `compute-units-expiry`
 (`Next expiry: Not reported`). Auth failures (401/403) and expired token
 metadata never fall back to stale cache.
 
-Google AI Plan (`google-ai-plan`, `lib/providers/google-ai-plan.js`) is a
-strictly read-only monthly provider separate from `antigravity` (never use
-Antigravity's `3p` Claude/GPT windows for Gemini). It discovers OAuth
-credentials from Shuvcode/OpenCode `opencode.db` `credential` rows with
-integration `google-ai-plan` and optional bounded `auth.json` entries. SQLite
-paths and present `-wal`/`-shm` siblings are validated with `lstatSync` as
-regular non-symlink files, then opened with
+Google AI Plan (`lib/providers/google-ai-plan.js`) is a strictly read-only
+monthly helper combined into matching `antigravity` accounts by normalized
+lowercased email; it is not a standalone provider, CLI command, tab, or
+normalizer (never use Antigravity's `3p` Claude/GPT windows for Gemini). It
+discovers OAuth credentials from Shuvcode/OpenCode `opencode.db` `credential`
+rows with integration `google-ai-plan` and optional bounded `auth.json` entries.
+SQLite paths and present `-wal`/`-shm` siblings are validated with `lstatSync`
+as regular non-symlink files, then opened with
 `new DatabaseSync(path, { readOnly: true, timeout: 1000 })`; `auth.json` uses
 `O_NOFOLLOW`. Read-only avoids SQL/data writes to `.db` and `-wal` and avoids
 `immutable=1` (which can corrupt reads while an active Shuvcode writer holds
@@ -160,12 +162,22 @@ refuses redirects, enforces a bounded timeout/response (streaming byte cap plus
 `Content-Length` pre-check), and falls back to the last good reading only on
 HTTP 429. `remainingPercentage` is strictly a finite number in `[0, 100]`
 (explicit `0` preserved; missing/null/non-numeric is unavailable). An `ok`
-account has one `monthly` window with `percentUsed = 100 − remaining`,
-`windowSeconds: null`, optional validated model-share extras (strict lowercase
-model IDs with canonical `model-...` extra IDs survive public redaction only for
-`google-ai-plan`, dropped on post-reset cached replay), and an observation
-timestamp; plan stays null. Auth failures (401/403) and every other failure
-never fall back to stale cache.
+matching Antigravity account gets an `ai-plan-monthly` window (`AI Plan Monthly`,
+`percentUsed = 100 − remaining`, `windowSeconds: null`), optional validated
+model-share extras (strict lowercase model IDs with canonical `model-...` extra
+IDs survive public redaction only for `antigravity` and are dropped on
+post-reset cached replay, including `ai-plan-monthly`), and an
+`ai-plan-observed-at` (`AI Plan observed`) extra; plan stays null and the
+Antigravity windows remain untouched. A Google AI Plan failure (expired,
+401/403, unavailable, redirect) keeps Antigravity `ok` and emits one
+`ai-plan-status` extra (`Token expired; refresh in Shuvcode`,
+`Sign in with Shuvcode`, or `Unavailable`); auth and every other failure never
+fall back to stale cache. `antigravity.discoverSources()` includes read-only
+`google-ai-plan` harness sources as `provider: "antigravity"`, `writable: false`
+when the helper is active. In `createAntigravityProvider(deps)`, injected test
+deps (`Object.keys(deps).length > 0`) must never read the host's real
+Shuvcode/OpenCode stores unless `deps.googleAiPlan` or `deps.googleAiPlanDeps`
+is explicitly supplied; production (`deps = {}`) uses the shared helper.
 
 Public projection is constructive: copy permitted fields, sanitize every display
 string, and always mask email. `toPublicSnapshot()` never accepts an email reveal
