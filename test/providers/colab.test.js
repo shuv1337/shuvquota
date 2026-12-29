@@ -801,7 +801,7 @@ describe("Colab registry, CLI, and TUI integration", () => {
 			provider: "colab", command: "quota", args: ["personal"], options: { json: true },
 		});
 		expect(parseArgs(["colab", "sources"])).toMatchObject({ provider: "colab", command: "sources" });
-		expect(TABS.at(-1)).toEqual({ id: "colab", name: "Colab" });
+		expect(TABS.find(tab => tab.id === "colab")).toEqual({ id: "colab", name: "Colab" });
 		expect(keyAction("8")).toBe("colab");
 
 		const colabHelp = helpText("colab");

@@ -3,7 +3,7 @@
 ## Product and runtime
 
 `shuvquota` is a self-managed multi-account quota monitor for Codex, Claude, Grok,
-Antigravity, Cursor, OpenCode Go, and Google Colab. Node.js >=18, ESM, **zero runtime dependencies**. Use Bun for tests
+Antigravity, Cursor, OpenCode Go, Google Colab, and Google AI Plan. Node.js >=18, ESM, **zero runtime dependencies**. Use Bun for tests
 and the commands in `package.json`. Commit only after the
 relevant checks and full `bun test` pass.
 
@@ -136,6 +136,36 @@ exact date, and `freeCcuQuotaInfo.nextRefillTimestampSec` is not paid expiry),
 so `ok` accounts always emit extra `compute-units-expiry`
 (`Next expiry: Not reported`). Auth failures (401/403) and expired token
 metadata never fall back to stale cache.
+
+Google AI Plan (`google-ai-plan`, `lib/providers/google-ai-plan.js`) is a
+strictly read-only monthly provider separate from `antigravity` (never use
+Antigravity's `3p` Claude/GPT windows for Gemini). It discovers OAuth
+credentials from Shuvcode/OpenCode `opencode.db` `credential` rows with
+integration `google-ai-plan` and optional bounded `auth.json` entries. SQLite
+paths and present `-wal`/`-shm` siblings are validated with `lstatSync` as
+regular non-symlink files, then opened with
+`new DatabaseSync(path, { readOnly: true, timeout: 1000 })`; `auth.json` uses
+`O_NOFOLLOW`. Read-only avoids SQL/data writes to `.db` and `-wal` and avoids
+`immutable=1` (which can corrupt reads while an active Shuvcode writer holds
+the database), but SQLite WAL readers still coordinate through the `-shm`
+shared-memory reader lock and may create/open that sibling, so this is not a
+claim of zero filesystem writes to `-shm`. It never
+writes/refreshes/mints credentials and retains neither `refresh` nor DPoP keys
+(and never exposes `sub` beyond a hashed internal identity/cache key). Locally
+expired tokens (JWT `exp` or stored expiry) return the static expired error
+before any HTTP request and never use stale cache. It queries fixed
+`GET https://generativelanguage.googleapis.com/v1alpha:getUsagePerUserQuota`
+with bearer authorization only (no body, project/model parameter, or DPoP),
+refuses redirects, enforces a bounded timeout/response (streaming byte cap plus
+`Content-Length` pre-check), and falls back to the last good reading only on
+HTTP 429. `remainingPercentage` is strictly a finite number in `[0, 100]`
+(explicit `0` preserved; missing/null/non-numeric is unavailable). An `ok`
+account has one `monthly` window with `percentUsed = 100 − remaining`,
+`windowSeconds: null`, optional validated model-share extras (strict lowercase
+model IDs with canonical `model-...` extra IDs survive public redaction only for
+`google-ai-plan`, dropped on post-reset cached replay), and an observation
+timestamp; plan stays null. Auth failures (401/403) and every other failure
+never fall back to stale cache.
 
 Public projection is constructive: copy permitted fields, sanitize every display
 string, and always mask email. `toPublicSnapshot()` never accepts an email reveal
