@@ -1,8 +1,9 @@
 # shuvquota
 
-A zero-dependency, self-managed quota monitor for **Codex, Claude, Grok, and
-Google AI Pro / Antigravity**. Keep multiple accounts, check their quotas together,
-or watch them in a responsive full-screen terminal view.
+A zero-dependency, self-managed quota monitor for **Codex, Claude, Grok,
+Google AI Pro / Antigravity, Cursor, OpenCode Go, Google Colab, and Google AI
+Plan**. Keep multiple accounts, check their quotas together, or watch them in a
+responsive full-screen terminal view.
 
 Requires Node.js 18 or newer. Optional discovery from SQLite-backed harness stores
 requires a Node version with `node:sqlite`.
@@ -153,7 +154,7 @@ and no live claim was sent during development.
 | `e` | Toggle email visibility |
 | `?` | Toggle help |
 | `1` | All providers |
-| `2`–`8` | Codex, Claude, Grok, Antigravity, Cursor, OpenCode Go, Colab |
+| `2`–`9` | Codex, Claude, Grok, Antigravity, Cursor, OpenCode Go, Colab, Google AI Plan |
 | `j`/`k`, arrows | Select the next/previous account |
 | PgUp/PgDn | Jump several accounts |
 | `+`/`-` | Increase/decrease refresh interval by 15 seconds |
@@ -187,8 +188,8 @@ the panel shows the URL too: Ctrl-Y copies it to the clipboard (OSC 52, where th
 terminal allows it) and Ctrl-O reopens the browser. When the provider shows a code
 (Claude), or over SSH and without a display, paste the code or redirect URL into the
 field and press Enter. Esc cancels; a cancelled sign-in never saves a credential.
-The panel manages only shuvquota's own stores; Cursor, OpenCode Go, Colab, and
-harness sessions stay read-only. Every change triggers a rescan.
+The panel manages only shuvquota's own stores; Cursor, OpenCode Go, Colab,
+Google AI Plan, and harness sessions stay read-only. Every change triggers a rescan.
 
 When Anthropic rate-limits quota reads, Claude waits at least five minutes (or a
 longer `Retry-After`) before another request. The card shows the remaining wait.
@@ -246,7 +247,7 @@ When Anthropic rate-limits a Claude account, shuvquota waits 5, 10, 20, then
 30 minutes between attempts.
 
 For every provider, a rate-limited (HTTP 429) usage request does not blank the
-card. Codex, Grok, Antigravity, Cursor, OpenCode Go, and Colab make one immediate
+card. Codex, Grok, Antigravity, Cursor, OpenCode Go, Colab, and Google AI Plan make one immediate
 second attempt when the server asks to wait at most 5 seconds (`Retry-After`,
 or 1 second when it sends none). If the limit persists, the account keeps its
 last good reading (up to 24 hours old) marked `▲ Rate limited; showing data from
@@ -453,3 +454,24 @@ Unattended monitoring requires a separate external process or provider that
 periodically refreshes the keyring or writes a fresh mode `0600` token file.
 `cq colab sources` lists the configured paths/keyring source; quota JSON and
 terminal views never emit paths or tokens.
+
+### Google AI Plan
+
+Google AI Plan is a strictly read-only monthly quota source, separate from
+Antigravity's limits. It discovers an eligible OAuth credential only from local
+Shuvcode / OpenCode stores (`~/.local/share/shuvcode/opencode.db`,
+`~/.local/share/opencode/opencode.db` rows with integration `google-ai-plan`, and
+optional `auth.json` entries). It never refreshes or mints tokens, never writes
+those stores, and never keeps `refresh` or DPoP keys. If the saved access token
+is locally expired, no request is sent and the card reports that it must be
+refreshed in Shuvcode.
+
+It queries `GET https://generativelanguage.googleapis.com/v1alpha:getUsagePerUserQuota`
+with the bearer token and no body, project/model parameter, or DPoP header.
+`remainingPercentage` is strictly validated in `[0, 100]` (explicit `0` is
+preserved; missing, null, or non-numeric values are unavailable, never zero).
+An `ok` account shows one `monthly` window (`percentUsed = 100 − remaining`,
+`windowSeconds: null`), optional model-share extras from `modelUsages[]`, and an
+observation timestamp. Plan is not fabricated. `cq google-ai-plan sources` lists
+physical source locations; quota JSON and terminal views never emit paths,
+tokens, or the internal `sub` claim.
