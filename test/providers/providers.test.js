@@ -39,11 +39,12 @@ const pct = account => account.windows.map(w => [w.id, w.percentUsed, w.percentR
 
 describe("registry", () => {
 	test("fixed order and lookup", () => {
-		expect(providers.map(p => p.id)).toEqual(["codex", "claude", "grok", "antigravity", "cursor", "opencode-go", "colab", "google-ai-plan"]);
+		expect(providers.map(p => p.id)).toEqual(["codex", "claude", "grok", "antigravity", "cursor", "opencode-go", "colab"]);
 		for (const p of providers) {
 			for (const fn of ["discoverAccounts", "discoverSources", "fetch", "normalize", "login"]) expect(typeof p[fn]).toBe("function");
 		}
 		expect(getProvider(" Grok ")?.id).toBe("grok");
+		expect(getProvider("google-ai-plan")).toBeNull();
 		expect(getProvider("nope")).toBeNull();
 	});
 });

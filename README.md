@@ -154,7 +154,7 @@ and no live claim was sent during development.
 | `e` | Toggle email visibility |
 | `?` | Toggle help |
 | `1` | All providers |
-| `2`–`9` | Codex, Claude, Grok, Antigravity, Cursor, OpenCode Go, Colab, Google AI Plan |
+| `2`–`8` | Codex, Claude, Grok, Antigravity, Cursor, OpenCode Go, Colab |
 | `j`/`k`, arrows | Select the next/previous account |
 | PgUp/PgDn | Jump several accounts |
 | `+`/`-` | Increase/decrease refresh interval by 15 seconds |
@@ -188,8 +188,10 @@ the panel shows the URL too: Ctrl-Y copies it to the clipboard (OSC 52, where th
 terminal allows it) and Ctrl-O reopens the browser. When the provider shows a code
 (Claude), or over SSH and without a display, paste the code or redirect URL into the
 field and press Enter. Esc cancels; a cancelled sign-in never saves a credential.
-The panel manages only shuvquota's own stores; Cursor, OpenCode Go, Colab,
-Google AI Plan, and harness sessions stay read-only. Every change triggers a rescan.
+The panel manages only shuvquota's own stores; Cursor, OpenCode Go, Colab, and
+harness sessions stay read-only. Google AI Plan credentials stay read-only and
+their monthly quota is combined into matching Antigravity accounts. Every change
+triggers a rescan.
 
 When Anthropic rate-limits quota reads, Claude waits at least five minutes (or a
 longer `Retry-After`) before another request. The card shows the remaining wait.
@@ -247,7 +249,7 @@ When Anthropic rate-limits a Claude account, shuvquota waits 5, 10, 20, then
 30 minutes between attempts.
 
 For every provider, a rate-limited (HTTP 429) usage request does not blank the
-card. Codex, Grok, Antigravity, Cursor, OpenCode Go, Colab, and Google AI Plan make one immediate
+card. Codex, Grok, Antigravity (including its combined Google AI Plan reading), Cursor, OpenCode Go, and Colab make one immediate
 second attempt when the server asks to wait at most 5 seconds (`Retry-After`,
 or 1 second when it sends none). If the limit persists, the account keeps its
 last good reading (up to 24 hours old) marked `▲ Rate limited; showing data from
@@ -455,23 +457,34 @@ periodically refreshes the keyring or writes a fresh mode `0600` token file.
 `cq colab sources` lists the configured paths/keyring source; quota JSON and
 terminal views never emit paths or tokens.
 
-### Google AI Plan
+### Google AI Plan (combined into Antigravity)
 
-Google AI Plan is a strictly read-only monthly quota source, separate from
-Antigravity's limits. It discovers an eligible OAuth credential only from local
-Shuvcode / OpenCode stores (`~/.local/share/shuvcode/opencode.db`,
+Google AI Plan is a strictly read-only monthly quota source combined into the
+matching Antigravity account (same normalized lowercased email) rather than a
+standalone provider or tab. It discovers an eligible OAuth credential only from
+local Shuvcode / OpenCode stores (`~/.local/share/shuvcode/opencode.db`,
 `~/.local/share/opencode/opencode.db` rows with integration `google-ai-plan`, and
 optional `auth.json` entries). It never refreshes or mints tokens, never writes
 those stores, and never keeps `refresh` or DPoP keys. If the saved access token
-is locally expired, no request is sent and the card reports that it must be
-refreshed in Shuvcode.
+is locally expired, no request is sent and the Antigravity card stays `ok` with
+an `AI Plan Monthly: Token expired; refresh in Shuvcode` extra.
 
 It queries `GET https://generativelanguage.googleapis.com/v1alpha:getUsagePerUserQuota`
 with the bearer token and no body, project/model parameter, or DPoP header.
 `remainingPercentage` is strictly validated in `[0, 100]` (explicit `0` is
 preserved; missing, null, or non-numeric values are unavailable, never zero).
-An `ok` account shows one `monthly` window (`percentUsed = 100 − remaining`,
-`windowSeconds: null`), optional model-share extras from `modelUsages[]`, and an
-observation timestamp. Plan is not fabricated. `cq google-ai-plan sources` lists
-physical source locations; quota JSON and terminal views never emit paths,
-tokens, or the internal `sub` claim.
+A matching `ok` Antigravity card gains an `ai-plan-monthly` window labeled
+`AI Plan Monthly` (`percentUsed = 100 − remaining`, `windowSeconds: null`),
+optional model-share extras from `modelUsages[]`, and an `ai-plan-observed-at`
+extra while keeping Antigravity's own Gemini and Claude/GPT windows. Plan is not
+fabricated. A Google AI Plan failure (expired token, 401/403, redirect,
+unavailable) never fails Antigravity; it adds one `ai-plan-status` extra
+(`Token expired; refresh in Shuvcode`, `Sign in with Shuvcode`, or
+`Unavailable`). `cq antigravity sources` also lists read-only
+`google-ai-plan` harness locations; quota JSON and terminal views never emit
+paths, tokens, or the internal `sub` claim.
+
+Model-share extras on `antigravity` survive public/display redaction only after
+strict model-ID validation (hex/opaque/token-like IDs are dropped), and stale
+`model-*` extras are dropped on 429 replay after `resetTime` passes. There is no
+standalone `cq google-ai-plan` command or shortcut.

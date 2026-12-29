@@ -6,9 +6,11 @@ import {
 	GOOGLE_AI_PLAN_TIMEOUT_MS,
 	GOOGLE_AI_PLAN_USAGE_URL,
 	createGoogleAiPlanProvider,
+	googleAiPlan,
 	parseGoogleAiPlanCredential,
 	stripGoogleAiPlanXssiPrefix,
 } from "../../lib/providers/google-ai-plan.js";
+import { createAntigravityProvider } from "../../lib/providers/antigravity.js";
 import { allProviders, getProvider } from "../../lib/providers/index.js";
 import { loadSnapshot } from "../../lib/quota.js";
 import {
@@ -17,6 +19,7 @@ import {
 	PROVIDER_ORDER,
 	cachedSnapshotData,
 	defaultProviderName,
+	normalizeAntigravityAccount,
 	normalizeCodexAccount,
 	normalizeGoogleAiPlanAccount,
 	toDisplaySnapshot,
@@ -32,7 +35,7 @@ import {
 	renameAccount,
 } from "../../lib/accounts.js";
 import { PROVIDER_ORDER as LAYOUT_PROVIDER_ORDER } from "../../lib/tui/layout.js";
-import { TABS, actionHint } from "../../lib/tui/shell.js";
+import { TABS, actionHint, renderShell, summaryPercents } from "../../lib/tui/shell.js";
 import { keyAction } from "../../lib/tui/terminal.js";
 import { openManage } from "../../lib/tui/manage.js";
 import { renderCompact, renderStatic } from "../../lib/tui/render.js";
@@ -61,6 +64,7 @@ function makeResponse(body, { status = 200, headers = {}, type = "basic" } = {})
 		type,
 		headers: { get: name => map.get(String(name).toLowerCase()) ?? null },
 		text: async () => text,
+		json: async () => JSON.parse(text),
 		body: { cancel: async () => { cancelled = true; } },
 		get cancelled() { return cancelled; },
 	};
@@ -142,7 +146,7 @@ function snapshotOf(account) {
 	return toPublicSnapshot({
 		schemaVersion: 2,
 		complete: true,
-		providers: [{ id: "google-ai-plan", name: "Google AI Plan", accounts: [account] }],
+		providers: [{ id: "antigravity", name: "Antigravity", accounts: [account] }],
 	}).providers[0].accounts[0];
 }
 
@@ -582,7 +586,7 @@ describe("Google AI Plan HTTP fetch, validation, and fallback", () => {
 		const disp = toDisplaySnapshot({
 			schemaVersion: 2,
 			complete: true,
-			providers: [{ id: "google-ai-plan", name: "Google AI Plan", accounts: [snapshot] }],
+			providers: [{ id: "antigravity", name: "Antigravity", accounts: [snapshot] }],
 		}, { showEmail: true }).providers[0].accounts[0];
 		expect(disp.email).toBe(OWNER_EMAIL);
 		expect(disp.extras.find(extra => extra.id === "model-gemini-flash-lite-latest")?.value).toBe("12.5%");
@@ -630,7 +634,7 @@ describe("Google AI Plan HTTP fetch, validation, and fallback", () => {
 		});
 	});
 
-	test("rejects secret-like model IDs, adversarial extras, and scopes model-share redaction exemption to google-ai-plan", async () => {
+	test("rejects secret-like model IDs, adversarial extras, and scopes model-share redaction exemption to antigravity", async () => {
 		const canaries = [
 			"AIzaSyDummySecretTokenValue1234567890",
 			"ghp_fixtureSecretTokenValue1234567890",
@@ -669,20 +673,20 @@ describe("Google AI Plan HTTP fetch, validation, and fallback", () => {
 			complete: true,
 			providers: [
 				{ id: "codex", name: "Codex", accounts: [{ label: "work", status: "ok", windows: [], extras: [extra] }] },
-				{ id: "google-ai-plan", name: "Google AI Plan", accounts: [{ label: "work", status: "ok", windows: [], extras: [extra] }] },
+				{ id: "antigravity", name: "Antigravity", accounts: [{ label: "work", status: "ok", windows: [], extras: [extra] }] },
 			],
 		});
 		const codexExtra = projected.providers.find(provider => provider.id === "codex").accounts[0].extras[0];
-		const googleExtra = projected.providers.find(provider => provider.id === "google-ai-plan").accounts[0].extras[0];
+		const antigravityExtra = projected.providers.find(provider => provider.id === "antigravity").accounts[0].extras[0];
 		expect(codexExtra.label).toBe("[redacted]");
-		expect(googleExtra.label).toBe("gemini-flash-lite-latest");
-		expect(googleExtra.value).toBe("12.5%");
+		expect(antigravityExtra.label).toBe("gemini-flash-lite-latest");
+		expect(antigravityExtra.value).toBe("12.5%");
 	});
 
 	test("rejects embedded long hex/opaque model IDs across normalization, cache, and projections", async () => {
 		const badModel = "gemini-0123456789abcdef0123456789abcdef";
 		const badExtra = { id: `model-${badModel}`.slice(0, 40), label: badModel, value: "12.5%" };
-		const account = { label: "work", provider: "google-ai-plan" };
+		const account = { label: "work", provider: "antigravity" };
 		const normalized = normalizeGoogleAiPlanAccount(
 			account,
 			{ usage: { remainingPercentage: 50, modelUsages: [{ modelId: badModel, usedPercentage: 12.5 }] } },
@@ -701,8 +705,8 @@ describe("Google AI Plan HTTP fetch, validation, and fallback", () => {
 			schemaVersion: 2,
 			complete: true,
 			providers: [{
-				id: "google-ai-plan",
-				name: "Google AI Plan",
+				id: "antigravity",
+				name: "Antigravity",
 				accounts: [{
 					label: "work", email: null, plan: null, status: "ok", error: null,
 					windows: normalized.windows, extras: [badExtra],
@@ -1158,226 +1162,682 @@ describe("Google AI Plan HTTP fetch, validation, and fallback", () => {
 	});
 });
 
-describe("Google AI Plan registry, CLI, accounts, and TUI integration", () => {
-	test("registered with fixed provider order, name, normalizer, and shortcut key 9", () => {
-		expect(allProviders.map(provider => provider.id)).toContain("google-ai-plan");
-		expect(getProvider("google-ai-plan")).toMatchObject({ id: "google-ai-plan", name: "Google AI Plan" });
-		expect(PROVIDER_ORDER.at(-1)).toBe("google-ai-plan");
-		expect(LAYOUT_PROVIDER_ORDER.at(-1)).toBe("google-ai-plan");
-		expect(defaultProviderName("google-ai-plan")).toBe("Google AI Plan");
-		expect(ACCOUNT_NORMALIZERS["google-ai-plan"]).toBe(normalizeGoogleAiPlanAccount);
-		expect(TABS.at(-1)).toEqual({ id: "google-ai-plan", name: "Google AI Plan" });
-		expect(keyAction("9")).toBe("google-ai-plan");
-		expect(parseArgs(["google-ai-plan"])).toMatchObject({ provider: "google-ai-plan", command: "quota", args: [] });
-		expect(parseArgs(["google-ai-plan", "personal", "--json"])).toMatchObject({
-			provider: "google-ai-plan", command: "quota", args: ["personal"], options: { json: true },
+describe("Google AI Plan combined into Antigravity", () => {
+	const ANTIGRAVITY_USAGE_URL = "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary";
+	const ANTIGRAVITY_BODY = {
+		groups: [
+			{
+				id: "gemini",
+				displayName: "Gemini Models",
+				buckets: [
+					{
+						bucketId: "5h", displayName: "5h", window: "5h", remainingFraction: 0.75,
+						resetTime: new Date(NOW + 5 * 3600_000).toISOString(),
+					},
+					{
+						bucketId: "weekly", displayName: "Weekly", window: "weekly", remainingFraction: 0.6,
+						resetTime: new Date(NOW + 5 * 86400_000).toISOString(),
+					},
+				],
+			},
+			{
+				id: "3p",
+				displayName: "Claude And GPT Models",
+				buckets: [
+					{
+						bucketId: "5h", displayName: "5h", window: "5h", remainingFraction: 0.5,
+						resetTime: new Date(NOW + 5 * 3600_000).toISOString(),
+					},
+					{
+						bucketId: "weekly", displayName: "Weekly", window: "weekly", remainingFraction: 0.4,
+						resetTime: new Date(NOW + 5 * 86400_000).toISOString(),
+					},
+				],
+			},
+		],
+	};
+
+	function antigravityRow(overrides = {}) {
+		return {
+			label: "personal",
+			kind: "harness",
+			source: join(root, "antigravity-auth.json"),
+			access: "ya29.fixture-antigravity-access-token-000000",
+			refresh: null,
+			expires: NOW + 86400_000,
+			projectId: "proj-1",
+			email: OWNER_EMAIL,
+			paidTier: "g1-pro-tier",
+			...overrides,
+		};
+	}
+
+	async function combinedSetup({
+		rows = [dbCredentialRow()],
+		antigravity = {},
+		aiFetch,
+		aiCache = new Map(),
+		agFetch,
+		agCache,
+	} = {}) {
+		if (rows) await writeCredentialDb(join(root, "shuvcode", "opencode.db"), rows);
+		const clock = { now: NOW };
+		const aiCalls = [];
+		const provider = createAntigravityProvider({
+			home: root,
+			env: {},
+			now: () => clock.now,
+			external: () => [antigravityRow(antigravity)],
+			...(agCache ? { usageCache: agCache } : {}),
+			fetchFn: async (url, init) => {
+				expect(url).toBe(ANTIGRAVITY_USAGE_URL);
+				expect(init.method).toBe("POST");
+				return agFetch ? agFetch(url, init, clock) : makeResponse(ANTIGRAVITY_BODY);
+			},
+			googleAiPlanDeps: {
+				dataHome: root,
+				now: () => clock.now,
+				usageCache: aiCache,
+				sleep: async () => {},
+				fetchFn: async (url, init) => {
+					aiCalls.push({ url, init });
+					if (aiFetch) return aiFetch(url, init, clock);
+					return makeResponse({
+						remainingPercentage: 98.7,
+						resetTime: new Date(LATER).toISOString(),
+						modelUsages: sampleModels(),
+					});
+				},
+			},
 		});
-		expect(parseArgs(["google-ai-plan", "sources"])).toMatchObject({ provider: "google-ai-plan", command: "sources" });
-		const help = helpText("google-ai-plan");
-		expect(help).toContain("cq google-ai-plan [quota] [label]");
-		expect(help).toContain("cq google-ai-plan sources");
-		expect(help).toContain("read-only");
-		expect(help).toContain("Shuvcode");
-		expect(help).not.toContain("cq google-ai-plan add");
-		expect(help).not.toContain("cq google-ai-plan reauth");
-		expect(helpText()).toContain("google-ai-plan");
-	});
+		const scan = () => loadSnapshot({ providers: [provider], now: new Date(clock.now) });
+		return { provider, clock, aiCalls, aiCache, scan };
+	}
 
-	test("actionHint and manage panel treat google-ai-plan as read-only", () => {
-		expect(actionHint({ providerId: "google-ai-plan", status: "empty" })).toBeNull();
-		expect(actionHint({
-			providerId: "google-ai-plan", kind: "account", status: "error",
-			account: { error: GOOGLE_AI_PLAN_SAFE_ERRORS.EXPIRED },
-		})).toBeNull();
-		const manage = openManage([{ id: "codex", name: "Codex" }], [], { providerFilter: "google-ai-plan" });
-		expect(manage.providers.map(provider => provider.id)).toEqual(["codex"]);
-	});
+	test("no longer a standalone provider, CLI command, tab, shortcut, or normalizer", async () => {
+		expect(allProviders.map(provider => provider.id)).not.toContain("google-ai-plan");
+		expect(getProvider("google-ai-plan")).toBeNull();
+		expect([...PROVIDER_ORDER]).toEqual(["codex", "claude", "grok", "antigravity", "cursor", "opencode-go", "colab"]);
+		expect([...LAYOUT_PROVIDER_ORDER]).toEqual([...PROVIDER_ORDER]);
+		expect(Object.hasOwn(ACCOUNT_NORMALIZERS, "google-ai-plan")).toBe(false);
+		expect(ACCOUNT_NORMALIZERS.antigravity).toBe(normalizeAntigravityAccount);
+		expect(TABS.map(tab => tab.id)).toEqual([null, "codex", "claude", "grok", "antigravity", "cursor", "opencode-go", "colab"]);
+		expect(keyAction("8")).toBe("colab");
+		expect(keyAction("9")).toBeNull();
+		expect(() => parseArgs(["google-ai-plan"])).toThrow(/Unknown command: google-ai-plan/);
+		expect(() => parseArgs(["google-ai-plan", "sources"])).toThrow(/Unknown command: google-ai-plan/);
+		expect(helpText()).not.toContain("google-ai-plan");
+		expect(helpText()).toContain("Providers: codex, claude, grok, antigravity, cursor, opencode-go, colab");
 
-	test("accounts service and CLI refuse add/reauth/rename/remove as read-only without prompting", async () => {
 		expect(isManageable("google-ai-plan")).toBe(false);
-		let loginCalls = 0;
-		const provider = {
-			id: "google-ai-plan",
-			name: "Google AI Plan",
-			async login() { loginCalls++; return { access: SECRET_TOKEN }; },
-		};
-		await expect(addAccount(provider, "x")).rejects.toThrow(AccountError);
-		await expect(addAccount(provider, "x")).rejects.toThrow(/Google AI Plan accounts are read-only/);
-		await expect(reauthAccount(provider, "x")).rejects.toThrow(/Google AI Plan accounts are read-only/);
-		expect(() => renameAccount(provider, "a", "b")).toThrow(/Google AI Plan accounts are read-only/);
-		expect(() => removeAccount(provider, "x")).toThrow(/Google AI Plan accounts are read-only/);
-		expect(loginCalls).toBe(0);
-
-		const realProvider = createGoogleAiPlanProvider({ dataHome: root, now: () => NOW });
-		for (const argv of [
-			["google-ai-plan", "add"],
-			["google-ai-plan", "add", "personal"],
-			["google-ai-plan", "reauth", "personal"],
-			["google-ai-plan", "rename", "a", "b"],
-			["google-ai-plan", "remove", "personal"],
-		]) {
-			await expect(runCli(argv, {
-				providers: [realProvider],
-				output: { write() {} },
-				errorOutput: { write() {} },
-				promptInput: () => { throw new Error("must not prompt for read-only provider"); },
-			})).rejects.toThrow(/Google AI Plan accounts are read-only/);
-		}
+		const fake = { id: "google-ai-plan", name: "Google AI Plan", async login() { throw new Error("must not login"); } };
+		await expect(addAccount(fake, "x")).rejects.toThrow(AccountError);
+		await expect(addAccount(fake, "x")).rejects.toThrow(/Google AI Plan accounts are read-only/);
+		await expect(reauthAccount(fake, "x")).rejects.toThrow(/Google AI Plan accounts are read-only/);
+		expect(() => renameAccount(fake, "a", "b")).toThrow(/Google AI Plan accounts are read-only/);
+		expect(() => removeAccount(fake, "x")).toThrow(/Google AI Plan accounts are read-only/);
 	});
 
-	test("sources output lists the physical location without tokens, refresh, dpop, or sub", async () => {
-		const provider = await providerWithDb([
-			dbCredentialRow({ label: `personal ${SECRET_TOKEN}` }),
+	test("matches strictly by normalized lowercased email and attaches ai-plan-monthly, model extras, and observation time", async () => {
+		const { provider, aiCalls, scan } = await combinedSetup({
+			rows: [dbCredentialRow({
+				label: `personal ${SECRET_TOKEN}`,
+				value: { metadata: { email: OWNER_EMAIL.toUpperCase(), sub: SUB_VALUE } },
+			})],
+			antigravity: { email: OWNER_EMAIL },
+		});
+		const raw = await scan();
+		expect(aiCalls).toHaveLength(1);
+		expect(aiCalls[0].url).toBe(GOOGLE_AI_PLAN_USAGE_URL);
+		expect(aiCalls[0].init.redirect).toBe("manual");
+
+		const snapshot = toDisplaySnapshot(raw, { showEmail: true });
+		expect(snapshot.providers.map(item => item.id)).toEqual(["antigravity"]);
+		const account = snapshot.providers[0].accounts[0];
+		expect(account.status).toBe("ok");
+		expect(account.plan).toBe("Google AI Pro");
+		expect(account.windows.map(window => window.id)).toEqual([
+			"gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly", "ai-plan-monthly",
 		]);
-		let out = "";
-		await runCli(["google-ai-plan", "sources", "--json"], {
-			providers: [provider],
-			output: { write(value) { out += value; } },
-			errorOutput: { write() {} },
+		expect(account.windows.find(window => window.id === "gemini-weekly")).toMatchObject({
+			label: "Weekly", percentRemaining: 60, percentUsed: 40,
 		});
-		const records = JSON.parse(out);
-		expect(records).toHaveLength(1);
-		expect(records[0]).toMatchObject({ provider: "google-ai-plan", kind: "harness", writable: false });
-		expect(records[0].label).toBe("personal [redacted]");
-		for (const secret of [SECRET_TOKEN, REFRESH_TOKEN, DPOP_KEY, SUB_VALUE]) {
-			expect(out).not.toContain(secret);
-		}
-	});
+		expect(account.windows.find(window => window.id === "3p-weekly")).toMatchObject({
+			label: "Claude And GPT Models Weekly", percentRemaining: 40, percentUsed: 60,
+		});
+		expect(account.windows.find(window => window.id === "ai-plan-monthly")).toEqual({
+			id: "ai-plan-monthly",
+			label: "AI Plan Monthly",
+			percentRemaining: 98.7,
+			percentUsed: 1.3,
+			resetsAt: new Date(LATER).toISOString(),
+			windowSeconds: null,
+		});
+		expect(account.extras.filter(extra => extra.id.startsWith("model-"))).toEqual([
+			{ id: "model-gemini-4-neon", label: "gemini-4-neon", value: "53.5%" },
+			{ id: "model-gemini-4-carbon", label: "gemini-4-carbon", value: "30%" },
+			{ id: "model-gemini-flash-lite-latest", label: "gemini-flash-lite-latest", value: "12.5%" },
+			{ id: "model-gemini-3-5-flash-lite", label: "gemini-3.5-flash-lite", value: "4%" },
+		]);
+		expect(account.extras.find(extra => extra.id === "ai-plan-observed-at")).toEqual({
+			id: "ai-plan-observed-at", label: "AI Plan observed", value: new Date(NOW).toISOString(),
+		});
+		expect(account.extras.find(extra => extra.id === "source")).toEqual({
+			id: "source", label: "Source", value: "Read-only",
+		});
 
-	test("public/display snapshots and source listing never leak secrets, sub, or local paths into quota views", async () => {
-		const provider = await providerWithDb([dbCredentialRow()], {
-			fetchFn: async () => makeResponse("upstream failure " + SECRET_TOKEN, { status: 500 }),
-		});
-		const raw = await loadSnapshot({ providers: [provider], now: new Date(NOW) });
 		const pub = toPublicSnapshot(raw);
-		const disp = toDisplaySnapshot(raw, { showEmail: true });
-		expect(pub.providers[0].accounts[0].status).toBe("error");
-		expect(pub.providers[0].accounts[0].error).toBe("Quota service returned HTTP 500");
-		for (const snapshot of [pub, toDisplaySnapshot(raw)]) {
-			const text = JSON.stringify(snapshot);
-			for (const secret of [SECRET_TOKEN, REFRESH_TOKEN, DPOP_KEY, SUB_VALUE, root, OWNER_EMAIL]) {
-				expect(text).not.toContain(secret);
-			}
+		const pubAccount = pub.providers[0].accounts[0];
+		expect(pubAccount.email).toBe("o***@example.com");
+		expect(pubAccount.extras.some(extra => extra.id === "model-gemini-4-neon" && extra.label === "gemini-4-neon")).toBe(true);
+		expect(pubAccount.extras.some(extra => extra.id === "ai-plan-observed-at")).toBe(true);
+		const pubText = JSON.stringify(pub);
+		for (const secret of [SECRET_TOKEN, REFRESH_TOKEN, DPOP_KEY, SUB_VALUE, root, OWNER_EMAIL]) {
+			expect(pubText).not.toContain(secret);
 		}
-		expect(JSON.stringify(disp)).not.toContain(SECRET_TOKEN);
-		expect(JSON.stringify(disp)).not.toContain(root);
-		expect(JSON.stringify(disp)).not.toContain(SUB_VALUE);
+		const dispText = JSON.stringify(snapshot);
+		for (const secret of [SECRET_TOKEN, REFRESH_TOKEN, DPOP_KEY, SUB_VALUE, root]) {
+			expect(dispText).not.toContain(secret);
+		}
+		expect(dispText).not.toMatch(/[0-9a-f]{16,}/i);
 	});
 
-	test("--compact and --json stay clean with google-ai-plan ok, absent, expired, or 401 alongside Codex", async () => {
-		const codexProvider = {
-			id: "codex",
-			name: "Codex",
-			async discoverSources() { return []; },
-			async discoverAccounts() {
-				return [{ label: "work", kind: "harness", access: "fixture-codex-access", expires: NOW + 3600_000 }];
-			},
-			async fetch() {
-				return { usage: { rate_limit: { primary_window: { used_percent: 10, limit_window_seconds: 18000 } } } };
-			},
-			normalize: normalizeCodexAccount,
-			async login() { throw new Error("not used"); },
-		};
-		const run = async providers => {
-			let jsonOut = "";
-			let compactOut = "";
-			await runCli(["--json"], {
-				providers,
-				output: { columns: 100, isTTY: false, write(value) { jsonOut += value; } },
-				errorOutput: { write() {} },
-				loadSnapshot: options => loadSnapshot({ ...options, now: new Date(NOW) }),
-			});
-			await runCli(["--compact"], {
-				providers,
-				output: { columns: 100, isTTY: false, write(value) { compactOut += value; } },
-				errorOutput: { write() {} },
-				loadSnapshot: options => loadSnapshot({ ...options, now: new Date(NOW) }),
-			});
-			return { json: JSON.parse(jsonOut), compact: compactOut };
-		};
+	test("unmatched or email-less Antigravity accounts never attach another user's Google AI Plan reading", async () => {
+		for (const antigravity of [{ email: "other@example.com" }, { email: null }]) {
+			const { provider, aiCalls, scan } = await combinedSetup({ antigravity });
+			const raw = await scan();
+			const account = toDisplaySnapshot(raw, { showEmail: true }).providers[0].accounts[0];
+			expect(account.status).toBe("ok");
+			expect(account.windows.map(window => window.id)).toEqual(["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"]);
+			expect(account.extras.some(extra => extra.id.startsWith("model-") || extra.id.startsWith("ai-plan-"))).toBe(false);
+			expect(aiCalls).toHaveLength(0);
+			expect(provider.id).toBe("antigravity");
+		}
+	});
 
+	test("expired, 401/403, and failing Google AI Plan readings keep Antigravity ok with a safe status extra", async () => {
 		const cases = [
-			{
-				name: "ok",
-				rows: [dbCredentialRow()],
-				fetchFn: async () => makeResponse({ remainingPercentage: 98.7, modelUsages: sampleModels() }),
-				expectedStatus: "ok",
-				expectedError: null,
-			},
-			{
-				name: "absent",
-				rows: null,
-				fetchFn: async () => { throw new Error("must not fetch without accounts"); },
-				expectedStatus: null,
-				expectedError: null,
-			},
 			{
 				name: "expired",
 				rows: [dbCredentialRow({ value: { expires: NOW - 1000 } })],
-				fetchFn: async () => { throw new Error("must not fetch expired token"); },
-				expectedStatus: "error",
-				expectedError: GOOGLE_AI_PLAN_SAFE_ERRORS.EXPIRED,
+				aiFetch: async () => { throw new Error("must not fetch an expired token"); },
+				expected: "Token expired; refresh in Shuvcode",
+				expectedFetches: 0,
 			},
 			{
 				name: "401",
 				rows: [dbCredentialRow()],
-				fetchFn: async () => makeResponse("unauthorized " + SECRET_TOKEN, { status: 401 }),
-				expectedStatus: "error",
-				expectedError: GOOGLE_AI_PLAN_SAFE_ERRORS.UNAUTHENTICATED,
+				aiFetch: async () => makeResponse(`unauthorized ${SECRET_TOKEN}`, { status: 401 }),
+				expected: "Sign in with Shuvcode",
+				expectedFetches: 1,
+			},
+			{
+				name: "403",
+				rows: [dbCredentialRow()],
+				aiFetch: async () => makeResponse(`forbidden ${SECRET_TOKEN}`, { status: 403 }),
+				expected: "Sign in with Shuvcode",
+				expectedFetches: 1,
+			},
+			{
+				name: "500",
+				rows: [dbCredentialRow()],
+				aiFetch: async () => makeResponse(`internal ${SECRET_TOKEN}`, { status: 500 }),
+				expected: "Unavailable",
+				expectedFetches: 1,
+			},
+			{
+				name: "redirect",
+				rows: [dbCredentialRow()],
+				aiFetch: async () => makeResponse("", { status: 302, headers: { location: "https://evil.example/steal" } }),
+				expected: "Unavailable",
+				expectedFetches: 1,
 			},
 		];
 		for (const item of cases) {
 			const caseRoot = join(root, item.name);
 			mkdirSync(caseRoot, { recursive: true });
-			if (item.rows) await writeCredentialDb(join(caseRoot, "shuvcode", "opencode.db"), item.rows);
-			const google = createGoogleAiPlanProvider({
-				dataHome: caseRoot,
-				now: () => NOW,
-				fetchFn: item.fetchFn,
-			});
-			const { json, compact } = await run([google, codexProvider]);
-			expect(json.schemaVersion).toBe(2);
-			expect(json.providers.map(provider => provider.id)).toEqual(["codex", "google-ai-plan"]);
-			const codex = json.providers.find(provider => provider.id === "codex").accounts[0];
-			expect(codex.status).toBe("ok");
-			const googleProvider = json.providers.find(provider => provider.id === "google-ai-plan");
-			if (item.rows === null) {
-				expect(googleProvider.accounts).toEqual([]);
-			} else {
-				expect(googleProvider.accounts).toHaveLength(1);
-				expect(googleProvider.accounts[0].status).toBe(item.expectedStatus);
-				expect(googleProvider.accounts[0].error).toBe(item.expectedError);
-				if (item.name === "ok") {
-					expect(googleProvider.accounts[0].windows[0].percentRemaining).toBe(98.7);
-					expect(googleProvider.accounts[0].extras.some(extra => extra.label === "gemini-flash-lite-latest")).toBe(true);
+			const savedRoot = root;
+			root = caseRoot;
+			try {
+				const { aiCalls, scan } = await combinedSetup({ rows: item.rows, aiFetch: item.aiFetch });
+				const raw = await scan();
+				expect(aiCalls).toHaveLength(item.expectedFetches);
+				const display = toDisplaySnapshot(raw, { showEmail: true });
+				const account = display.providers[0].accounts[0];
+				expect(account.status).toBe("ok");
+				expect(account.error).toBeNull();
+				expect(account.windows.map(window => window.id)).toEqual(["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"]);
+				expect(account.extras.find(extra => extra.id === "ai-plan-status")).toEqual({
+					id: "ai-plan-status",
+					label: "AI Plan Monthly",
+					value: item.expected,
+				});
+				expect(account.extras.some(extra => extra.id.startsWith("model-"))).toBe(false);
+				const text = JSON.stringify(display);
+				for (const secret of [SECRET_TOKEN, REFRESH_TOKEN, DPOP_KEY, SUB_VALUE, caseRoot]) {
+					expect(text).not.toContain(secret);
 				}
+			} finally {
+				root = savedRoot;
 			}
-			expect(compact).toContain("Codex");
-			expect(compact).toContain("work");
-			expect(compact).not.toContain(SECRET_TOKEN);
-			expect(compact).not.toContain(caseRoot);
 		}
 	});
 
-	test("static, compact, and watch shell render a google-ai-plan reading", async () => {
-		const provider = await providerWithDb([dbCredentialRow()], {
-			fetchFn: async () => makeResponse({
-				remainingPercentage: 98.7,
-				resetTime: "2027-01-01T08:00:00Z",
+	test("preserves explicit 0 remainingPercentage and refuses missing/invalid values without coercing to 0", async () => {
+		const { scan } = await combinedSetup({
+			aiFetch: async () => makeResponse({ remainingPercentage: 0, resetTime: "2027-01-01T08:00:00Z", modelUsages: [] }),
+		});
+		const raw = await scan();
+		const account = toDisplaySnapshot(raw, { showEmail: true }).providers[0].accounts[0];
+		expect(account.status).toBe("ok");
+		expect(account.windows.find(window => window.id === "ai-plan-monthly")).toEqual({
+			id: "ai-plan-monthly",
+			label: "AI Plan Monthly",
+			percentRemaining: 0,
+			percentUsed: 100,
+			resetsAt: new Date(LATER).toISOString(),
+			windowSeconds: null,
+		});
+		expect(account.extras.some(extra => extra.id === "ai-plan-status")).toBe(false);
+
+		const direct = normalizeAntigravityAccount(
+			{ label: "direct", email: OWNER_EMAIL },
+			{
+				usage: {
+					groups: [{
+						id: "gemini", displayName: "Gemini Models",
+						buckets: [{ bucketId: "weekly", displayName: "Weekly", window: "weekly", percentRemaining: 55 }],
+					}],
+					aiPlan: { usage: { remainingPercentage: null } },
+				},
+			},
+			new Date(NOW),
+		);
+		expect(direct.status).toBe("ok");
+		expect(direct.windows.map(window => window.id)).toEqual(["gemini-weekly"]);
+		expect(direct.extras).toEqual([{ id: "ai-plan-status", label: "AI Plan Monthly", value: "Unavailable" }]);
+	});
+
+	test("nested 429 fallback never renews the 24h age of replayed Google AI Plan data", async () => {
+		const agCache = new Map();
+		const aiCache = new Map();
+		let agReply = makeResponse(ANTIGRAVITY_BODY);
+		let aiReply = makeResponse({
+			remainingPercentage: 98.7,
+			resetTime: new Date(NOW + 3 * 86400_000).toISOString(),
+			modelUsages: sampleModels(),
+		});
+		const { clock, scan } = await combinedSetup({
+			antigravity: { expires: NOW + 10 * 86400_000 },
+			agCache,
+			aiCache,
+			agFetch: async () => agReply,
+			aiFetch: async () => aiReply,
+		});
+
+		// T0: Antigravity 200 + Google AI Plan 200.
+		const t0 = toDisplaySnapshot(await scan(), { showEmail: true }).providers[0].accounts[0];
+		expect(t0.status).toBe("ok");
+		expect(t0.windows.find(window => window.id === "ai-plan-monthly")).toMatchObject({
+			percentRemaining: 98.7, percentUsed: 1.3,
+			resetsAt: new Date(NOW + 3 * 86400_000).toISOString(),
+		});
+		expect(t0.extras.find(extra => extra.id === "model-gemini-4-neon")).toEqual({
+			id: "model-gemini-4-neon", label: "gemini-4-neon", value: "53.5%",
+		});
+		expect(t0.extras.find(extra => extra.id === "ai-plan-observed-at")?.value).toBe(new Date(NOW).toISOString());
+
+		// T+30m: Antigravity 200 + Google AI Plan 429 -> replayed AI Plan data stays fresh at T0 age.
+		clock.now = NOW + 30 * 60_000;
+		aiReply = makeResponse("slow", { status: 429, headers: { "retry-after": "120" } });
+		const t30 = toDisplaySnapshot(await scan(), { showEmail: true }).providers[0].accounts[0];
+		expect(t30.status).toBe("ok");
+		expect(t30.windows.find(window => window.id === "ai-plan-monthly")).toMatchObject({
+			percentRemaining: 98.7, percentUsed: 1.3,
+			resetsAt: new Date(NOW + 3 * 86400_000).toISOString(),
+		});
+		expect(t30.extras.filter(extra => extra.id.startsWith("model-"))).toHaveLength(4);
+		expect(t30.extras.find(extra => extra.id === "ai-plan-observed-at")?.value).toBe(new Date(NOW).toISOString());
+		expect(t30.extras.find(extra => extra.id === "ai-plan-status")).toEqual({
+			id: "ai-plan-status", label: "AI Plan Monthly", value: "Cached after rate limit",
+		});
+		expect(agCache.size).toBe(1);
+
+		// T+24h15m: Antigravity 429 replays its T+30m cache (23h45m old), but the
+		// embedded AI Plan data is 24h15m old and must be dropped.
+		clock.now = NOW + 24 * 60 * 60_000 + 15 * 60_000;
+		agReply = makeResponse("slow", { status: 429, headers: { "retry-after": "120" } });
+		const t24 = toDisplaySnapshot(await scan(), { showEmail: true }).providers[0].accounts[0];
+		expect(t24.status).toBe("ok");
+		expect(t24.staleAt).toBe(new Date(NOW + 30 * 60_000).toISOString());
+		expect(t24.windows.map(window => window.id)).toEqual([
+			"gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly",
+		]);
+		expect(t24.windows.find(window => window.id === "gemini-weekly")).toMatchObject({
+			label: "Weekly", percentRemaining: 60, percentUsed: 40,
+		});
+		expect(t24.windows.some(window => window.id === "ai-plan-monthly")).toBe(false);
+		expect(t24.extras.some(extra => extra.id.startsWith("model-"))).toBe(false);
+		expect(t24.extras.some(extra => extra.id === "ai-plan-observed-at" || extra.id === "ai-plan-status")).toBe(false);
+
+		// Direct nested replay older than 24h emits only the safe unavailable status.
+		const aged = normalizeAntigravityAccount(
+			{ label: "aged", email: OWNER_EMAIL },
+			{
+				usage: {
+					groups: [{
+						id: "gemini", displayName: "Gemini Models",
+						buckets: [{ bucketId: "weekly", displayName: "Weekly", window: "weekly", percentRemaining: 55 }],
+					}],
+					aiPlan: {
+						cached: {
+							windows: [{
+								id: "monthly", label: "Monthly", percentRemaining: 50, percentUsed: 50,
+								resetsAt: new Date(NOW + 3 * 86400_000).toISOString(), windowSeconds: null,
+							}],
+							extras: [
+								{ id: "model-gemini-4-neon", label: "gemini-4-neon", value: "53.5%" },
+								{ id: "observed-at", label: "Observed", value: new Date(NOW).toISOString() },
+							],
+						},
+						notice: "Rate limited; showing data from 24h ago",
+						staleAt: new Date(NOW).toISOString(),
+					},
+				},
+			},
+			new Date(NOW + 24 * 60 * 60_000 + 15 * 60_000),
+		);
+		expect(aged.status).toBe("ok");
+		expect(aged.windows.map(window => window.id)).toEqual(["gemini-weekly"]);
+		expect(aged.extras).toEqual([{ id: "ai-plan-status", label: "AI Plan Monthly", value: "Unavailable" }]);
+	});
+
+	test("429 cache replay before and after resetTime works on the combined Antigravity card", async () => {
+		const aiCache = new Map();
+		let reply = makeResponse({
+			remainingPercentage: 80,
+			resetTime: new Date(NOW + 10 * 60_000).toISOString(),
+			modelUsages: sampleModels(),
+		});
+		const { clock, scan } = await combinedSetup({
+			aiCache,
+			aiFetch: async () => reply,
+		});
+
+		const first = toDisplaySnapshot(await scan(), { showEmail: true }).providers[0].accounts[0];
+		expect(first.status).toBe("ok");
+		expect(first.windows.find(window => window.id === "ai-plan-monthly")).toMatchObject({
+			percentRemaining: 80, percentUsed: 20, resetsAt: new Date(NOW + 10 * 60_000).toISOString(),
+		});
+		expect(first.extras.filter(extra => extra.id.startsWith("model-"))).toHaveLength(4);
+		expect(aiCache.size).toBe(1);
+
+		// Persistent 429 (long Retry-After, no immediate retry) before resetTime.
+		reply = makeResponse("slow", { status: 429, headers: { "retry-after": "120" } });
+		clock.now = NOW + 60_000;
+		const beforeReset = toDisplaySnapshot(await scan(), { showEmail: true }).providers[0].accounts[0];
+		expect(beforeReset.status).toBe("ok");
+		expect(beforeReset.error).toBeNull();
+		expect(beforeReset.windows.find(window => window.id === "ai-plan-monthly")).toMatchObject({
+			percentRemaining: 80, percentUsed: 20, resetsAt: new Date(NOW + 10 * 60_000).toISOString(),
+		});
+		expect(beforeReset.windows.find(window => window.id === "ai-plan-monthly").detail).toBeUndefined();
+		expect(beforeReset.extras.filter(extra => extra.id.startsWith("model-"))).toHaveLength(4);
+		expect(beforeReset.extras.find(extra => extra.id === "ai-plan-observed-at")?.value).toBe(new Date(NOW).toISOString());
+
+		// Past resetTime the replayed monthly window resets and stale model shares drop.
+		clock.now = NOW + 20 * 60_000;
+		const afterReset = toDisplaySnapshot(await scan(), { showEmail: true }).providers[0].accounts[0];
+		expect(afterReset.status).toBe("ok");
+		expect(afterReset.error).toBeNull();
+		expect(afterReset.windows.find(window => window.id === "ai-plan-monthly")).toMatchObject({
+			id: "ai-plan-monthly",
+			label: "AI Plan Monthly",
+			percentRemaining: null,
+			percentUsed: null,
+			resetsAt: null,
+			detail: "Reset since last reading",
+		});
+		expect(afterReset.extras.some(extra => extra.id.startsWith("model-"))).toBe(false);
+		expect(afterReset.extras.find(extra => extra.id === "ai-plan-observed-at")?.value).toBe(new Date(NOW).toISOString());
+		expect(afterReset.windows.map(window => window.id)).toEqual([
+			"gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly", "ai-plan-monthly",
+		]);
+	});
+
+	test("Antigravity 429 replay keeps the combined ai-plan-monthly window and drops model extras after its reset", async () => {
+		const agCache = new Map();
+		let agReply = makeResponse(ANTIGRAVITY_BODY);
+		const { clock, scan } = await combinedSetup({
+			agCache,
+			agFetch: async () => agReply,
+			aiFetch: async () => makeResponse({
+				remainingPercentage: 80,
+				resetTime: new Date(NOW + 10 * 60_000).toISOString(),
 				modelUsages: sampleModels(),
 			}),
 		});
-		const snapshot = toDisplaySnapshot(await loadSnapshot({ providers: [provider], now: new Date(NOW) }));
-		expect(snapshot.providers[0].id).toBe("google-ai-plan");
+
+		const first = toDisplaySnapshot(await scan(), { showEmail: true }).providers[0].accounts[0];
+		expect(first.status).toBe("ok");
+		expect(first.windows.map(window => window.id)).toContain("ai-plan-monthly");
+		expect(first.extras.filter(extra => extra.id.startsWith("model-"))).toHaveLength(4);
+		expect(agCache.size).toBe(1);
+
+		agReply = makeResponse("rate limited", { status: 429, headers: { "retry-after": "120" } });
+		clock.now = NOW + 60_000;
+		const beforeReset = toDisplaySnapshot(await scan(), { showEmail: true }).providers[0].accounts[0];
+		expect(beforeReset.status).toBe("ok");
+		expect(beforeReset.staleAt).toBe(new Date(NOW).toISOString());
+		expect(beforeReset.windows.find(window => window.id === "ai-plan-monthly")).toMatchObject({
+			percentRemaining: 80, percentUsed: 20, resetsAt: new Date(NOW + 10 * 60_000).toISOString(),
+		});
+		expect(beforeReset.extras.filter(extra => extra.id.startsWith("model-"))).toHaveLength(4);
+		expect(beforeReset.extras.find(extra => extra.id === "ai-plan-observed-at")?.value).toBe(new Date(NOW).toISOString());
+
+		clock.now = NOW + 20 * 60_000;
+		const afterReset = toDisplaySnapshot(await scan(), { showEmail: true }).providers[0].accounts[0];
+		expect(afterReset.status).toBe("ok");
+		const resetWindow = afterReset.windows.find(window => window.id === "ai-plan-monthly");
+		expect(resetWindow).toMatchObject({
+			percentRemaining: null, percentUsed: null, resetsAt: null, detail: "Reset since last reading",
+		});
+		expect(afterReset.extras.some(extra => extra.id.startsWith("model-"))).toBe(false);
+		expect(afterReset.extras.find(extra => extra.id === "ai-plan-observed-at")?.value).toBe(new Date(NOW).toISOString());
+	});
+
+	test("accepts an explicitly injected googleAiPlan helper instance", async () => {
+		await writeCredentialDb(join(root, "shuvcode", "opencode.db"), [dbCredentialRow()]);
+		const calls = [];
+		const helper = createGoogleAiPlanProvider({
+			dataHome: root,
+			now: () => NOW,
+			usageCache: new Map(),
+			fetchFn: async () => {
+				calls.push("ai");
+				return makeResponse({
+					remainingPercentage: 42,
+					resetTime: new Date(LATER).toISOString(),
+					modelUsages: [{ modelId: "gemini-4-neon", usedPercentage: 10 }],
+				});
+			},
+		});
+		const provider = createAntigravityProvider({
+			home: root,
+			env: {},
+			now: () => NOW,
+			external: () => [antigravityRow()],
+			fetchFn: async () => makeResponse(ANTIGRAVITY_BODY),
+			googleAiPlan: helper,
+		});
+		const account = toDisplaySnapshot(await loadSnapshot({ providers: [provider], now: new Date(NOW) }), { showEmail: true })
+			.providers[0].accounts[0];
+		expect(calls).toEqual(["ai"]);
+		expect(account.windows.find(window => window.id === "ai-plan-monthly")).toMatchObject({
+			percentRemaining: 42, percentUsed: 58,
+		});
+		expect(account.extras).toContainEqual({ id: "model-gemini-4-neon", label: "gemini-4-neon", value: "10%" });
+	});
+
+	test("projects valid antigravity model extras, drops invalid/hex extras, and redacts secrets and paths", () => {
+		const badModel = "gemini-0123456789abcdef0123456789abcdef";
+		const rawSnapshot = {
+			schemaVersion: 2,
+			complete: true,
+			providers: [{
+				id: "antigravity",
+				name: "Antigravity",
+				accounts: [{
+					label: "work",
+					email: OWNER_EMAIL,
+					plan: "Google AI Pro",
+					status: "ok",
+					error: null,
+					windows: [{
+						id: "ai-plan-monthly", label: "AI Plan Monthly",
+						percentRemaining: 50, percentUsed: 50, resetsAt: null, windowSeconds: null,
+					}],
+					extras: [
+						{ id: "model-gemini-4-neon", label: "gemini-4-neon", value: "12.5%" },
+						{ id: `model-${badModel}`.slice(0, 40), label: badModel, value: "12.5%" },
+						{ id: "model-ghp_secret", label: "ghp_fixtureSecretTokenValue1234567890", value: "10%" },
+						{ id: "other", label: `path ${root} token ${SECRET_TOKEN}`, value: `${REFRESH_TOKEN} ${DPOP_KEY} ${SUB_VALUE}` },
+					],
+				}],
+			}],
+		};
+		const pub = toPublicSnapshot(rawSnapshot);
+		const disp = toDisplaySnapshot(rawSnapshot, { showEmail: true });
+		for (const output of [pub, disp]) {
+			const account = output.providers[0].accounts[0];
+			expect(account.extras.filter(extra => extra.id.startsWith("model-"))).toEqual([
+				{ id: "model-gemini-4-neon", label: "gemini-4-neon", value: "12.5%" },
+			]);
+			const text = JSON.stringify(output);
+			for (const secret of [SECRET_TOKEN, REFRESH_TOKEN, DPOP_KEY, SUB_VALUE, root, badModel]) {
+				expect(text).not.toContain(secret);
+			}
+			expect(JSON.stringify(account.extras)).not.toMatch(/[0-9a-f]{16,}/i);
+		}
+		expect(pub.providers[0].accounts[0].email).toBe("o***@example.com");
+		expect(JSON.stringify(pub)).not.toContain(OWNER_EMAIL);
+	});
+
+	test("antigravity sources include read-only google-ai-plan harness sources when active and never leak secrets", async () => {
+		const { provider } = await combinedSetup();
+		const sources = await provider.discoverSources();
+		expect(sources).toHaveLength(2);
+		expect(sources[0]).toMatchObject({
+			provider: "antigravity", label: "personal", kind: "harness", writable: false,
+		});
+		const aiSource = sources.find(source => source.location.endsWith("opencode.db"));
+		expect(aiSource).toMatchObject({
+			provider: "antigravity",
+			label: "work",
+			kind: "harness",
+			location: join(root, "shuvcode", "opencode.db"),
+			writable: false,
+		});
+		expect(aiSource.identityKey).toMatch(/^sub:[0-9a-f]{64}$/);
+		expect(Object.keys(aiSource).sort()).toEqual([
+			"identityKey", "kind", "label", "location", "provider", "writable",
+		]);
+		const text = JSON.stringify(sources);
+		for (const secret of [SECRET_TOKEN, REFRESH_TOKEN, DPOP_KEY, SUB_VALUE]) {
+			expect(text).not.toContain(secret);
+		}
+
+		// Isolated injected deps without an explicit Google AI Plan helper omit companion sources.
+		const isolated = createAntigravityProvider({
+			home: root,
+			env: {},
+			now: () => NOW,
+			external: () => [antigravityRow()],
+			fetchFn: async () => makeResponse(ANTIGRAVITY_BODY),
+		});
+		const isolatedSources = await isolated.discoverSources();
+		expect(isolatedSources).toHaveLength(1);
+		expect(isolatedSources[0].provider).toBe("antigravity");
+	});
+
+	test("test isolation: injected Antigravity deps never read the host google-ai-plan stores", async () => {
+		const originalDiscoverAccounts = googleAiPlan.discoverAccounts;
+		const originalDiscoverSources = googleAiPlan.discoverSources;
+		let calls = 0;
+		googleAiPlan.discoverAccounts = async () => { calls++; throw new Error("host google-ai-plan discovery must not run"); };
+		googleAiPlan.discoverSources = async () => { calls++; throw new Error("host google-ai-plan sources must not run"); };
+		try {
+			const provider = createAntigravityProvider({
+				home: root,
+				env: {},
+				now: () => NOW,
+				external: () => [antigravityRow()],
+				fetchFn: async () => makeResponse(ANTIGRAVITY_BODY),
+			});
+			const snapshot = toDisplaySnapshot(await loadSnapshot({ providers: [provider], now: new Date(NOW) }), { showEmail: true });
+			const account = snapshot.providers[0].accounts[0];
+			expect(account.status).toBe("ok");
+			expect(account.windows.map(window => window.id)).toEqual(["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"]);
+			expect(account.extras.some(extra => extra.id.startsWith("model-") || extra.id.startsWith("ai-plan-"))).toBe(false);
+			const sources = await provider.discoverSources();
+			expect(sources).toHaveLength(1);
+			expect(calls).toBe(0);
+		} finally {
+			googleAiPlan.discoverAccounts = originalDiscoverAccounts;
+			googleAiPlan.discoverSources = originalDiscoverSources;
+		}
+	});
+
+	test("combined Antigravity card renders AI Plan Monthly and extras in compact, static, JSON, and watch views", async () => {
+		const { provider, scan } = await combinedSetup();
+		const raw = await scan();
+		const snapshot = toDisplaySnapshot(raw, { showEmail: true });
 		const account = snapshot.providers[0].accounts[0];
-		expect(account.status).toBe("ok");
-		expect(account.windows[0].percentRemaining).toBe(98.7);
-		expect(account.extras.map(extra => extra.label)).toContain("gemini-flash-lite-latest");
+		expect(snapshot.providers[0].id).toBe("antigravity");
+		expect(account.windows.find(window => window.id === "ai-plan-monthly")?.label).toBe("AI Plan Monthly");
+		expect(summaryPercents({
+			providerId: "antigravity", kind: "account", account: { windows: account.windows },
+		})).toEqual([{ label: "", percent: 60 }]);
+
 		const compact = renderCompact(snapshot, { now: NOW, color: false }).join("\n");
-		expect(compact).toContain("Monthly");
-		expect(compact).toContain("gemini-flash-lite-latest");
-		const wide = renderStatic(snapshot, { cols: 120, rows: 30, now: NOW, color: false }).join("\n");
-		expect(wide).toContain("Monthly");
-		expect(wide).toContain("gemini-flash-lite-latest");
+		expect(compact).toContain("AI Plan Monthly:");
+		expect(compact).toContain("gemini-4-neon: 53.5%");
+		expect(compact).toContain("AI Plan observed:");
+		expect(compact).not.toContain(SECRET_TOKEN);
+
+		const wide = renderStatic(snapshot, { cols: 200, rows: 40, now: NOW, color: false }).join("\n");
+		expect(wide).toContain("AI Plan Monthly");
+		expect(wide).toContain("gemini-4-neon");
+		expect(wide).not.toContain(SECRET_TOKEN);
+
+		const watch = renderShell({
+			snapshot,
+			providerFilter: null,
+			selected: "antigravity:personal",
+			showEmail: false,
+			showHelp: false,
+			showUpNext: false,
+			loading: false,
+			error: null,
+			lastUpdatedAt: new Date(NOW).toISOString(),
+			nextRefreshAt: NOW + 60_000,
+			interval: 60,
+		}, { cols: 140, rows: 34 }, { now: NOW, color: false }).lines.join("\n");
+		expect(watch).toContain("AI Plan Monthly");
+		expect(watch).toContain("gemini-4-neon");
+		expect(watch).toContain("AI Plan observed");
+
+		let jsonOut = "";
+		await runCli(["antigravity", "--json"], {
+			providers: [provider],
+			output: { columns: 120, isTTY: false, write(value) { jsonOut += value; } },
+			errorOutput: { write() {} },
+			loadSnapshot: options => loadSnapshot({ ...options, now: new Date(NOW) }),
+		});
+		const json = JSON.parse(jsonOut);
+		expect(json.providers.map(item => item.id)).toEqual(["antigravity"]);
+		expect(json.providers[0].accounts[0].windows.some(window => window.id === "ai-plan-monthly")).toBe(true);
+		expect(jsonOut).not.toContain(SECRET_TOKEN);
+		expect(jsonOut).not.toContain(root);
 	});
 });
